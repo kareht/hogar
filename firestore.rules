@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Solo pueden entrar estas cuentas de Google (escribe los dos correos en minúsculas).
+    function esDeLaCasa() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'TU-CORREO@gmail.com',
+          'CORREO-DE-TU-PAREJA@gmail.com'
+        ];
+    }
+
+    // Además hace falta conocer el código del hogar (12+ caracteres).
+    // No se puede listar la colección "hogares".
+    match /hogares/{hogar}/{document=**} {
+      allow read, write: if esDeLaCasa() && hogar.size() >= 12;
+    }
+  }
+}

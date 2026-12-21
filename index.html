@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Nuestro hogar</title>
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Tareas, compras, menú, recetas, estante y gastos del hogar, compartidos en pareja.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Hogar">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="stick" id="stick">
+    <header class="top">
+      <div class="brand">
+        <button id="btnBack" class="icon-btn back" aria-label="Volver al inicio" hidden>‹</button>
+        <div class="brand-txt"><h1 id="title">Hogar</h1><div id="subtitle" class="subtitle" hidden></div></div>
+      </div>
+      <div class="top-right"><div id="actions" class="actions" hidden></div><span id="sync" class="sync" title=""></span></div>
+    </header>
+    <div id="banner" class="banner" hidden></div>
+    <div id="subbar" class="subbar" hidden></div>
+  </div>
+
+  <main id="view"></main>
+
+  <nav id="tabs" class="tabs"></nav>
+
+  <div id="sheet-root"></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <noscript>Esta app necesita JavaScript.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

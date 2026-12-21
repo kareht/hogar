@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generar claves VAPID</title>
+<style>
+  body { background:#000; color:#f4f4f9; font:16px/1.45 system-ui,sans-serif; max-width:720px; margin:0 auto; padding:24px 18px; }
+  h1 { font-size:22px; } p { color:#a8a8ba; }
+  button { background:#a78bfa; color:#0b0618; border:0; border-radius:12px; padding:12px 18px; font:inherit; font-weight:700; cursor:pointer; }
+  button.s { background:#1e1e28; color:#f4f4f9; border:1px solid #2a2a36; padding:8px 12px; font-size:14px; }
+  label { display:block; margin:18px 0 6px; font-weight:700; color:#a8a8ba; font-size:14px; }
+  textarea { width:100%; height:84px; background:#0d0d12; color:#2dd4bf; border:1.5px solid #2a2a36; border-radius:12px; padding:10px; font:13px ui-monospace,monospace; word-break:break-all; }
+  .warn { color:#fbbf24; font-size:14px; }
+</style>
+</head>
+<body>
+<h1>🔑 Generar claves para los avisos</h1>
+<p>Esta página crea tu pareja de claves VAPID <b>en tu propio navegador</b>; no se envía a ningún sitio. Pulsa el botón y sigue la guía (paso 7).</p>
+<button id="go">Generar claves</button>
+<div id="out" hidden>
+  <label>VAPID_PUBLIC_KEY (la pegas en <code>config.js</code> y en un secreto de GitHub)</label>
+  <textarea id="pub" readonly></textarea>
+  <button class="s" data-c="pub">Copiar</button>
+  <label>VAPID_PRIVATE_KEY (solo como secreto de GitHub; no la compartas)</label>
+  <textarea id="priv" readonly></textarea>
+  <button class="s" data-c="priv">Copiar</button>
+  <p class="warn">Guárdalas ahora: si cierras esta página tendrás que generar otras nuevas (y volver a activar los avisos en los móviles).</p>
+</div>
+<script>
+const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+document.getElementById('go').onclick = async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const pub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+  document.getElementById('pub').value = b64u(pub);
+  document.getElementById('priv').value = jwk.d;
+  document.getElementById('out').hidden = false;
+};
+document.querySelectorAll('[data-c]').forEach((b) => b.onclick = async () => {
+  const t = document.getElementById(b.dataset.c); t.select();
+  try { await navigator.clipboard.writeText(t.value); b.textContent = 'Copiado ✓'; } catch { document.execCommand('copy'); }
+});
+</script>
+</body>
+</html>
