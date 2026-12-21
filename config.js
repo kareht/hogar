@@ -12,4 +12,4 @@ export const firebaseConfig = {
 
 // Opcional (paso 7 de la GUIA): clave PÚBLICA VAPID para los avisos diarios en el móvil.
 // Se genera con generar-claves.html. Déjala como está si no quieres avisos.
-export const vapidPublicKey = "PEGA_AQUI_TU_CLAVE_PUBLICA_VAPID";
+export const vapidPublicKey = "BJAG-zxTK_Zjb1Era1RO2Dt2y4OCg1Lq-IYjbZ0nQeJF8nM6_IMuf3EIrHXfL55eX9CSVIeGGIviKca5go2n7O4";
