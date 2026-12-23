@@ -36,7 +36,7 @@ for (const hogar of hogares) {
   if (devSnap.empty) continue;
   const col = (name) => hogar.collection(name);
   const saved = await docs(col('notif'));
-  const devs = devSnap.docs.filter((d) => !d.data().caducada).map((doc) => {
+  const devs = devSnap.docs.map((doc) => {
     const dev = doc.data();
     return { doc, dev, prefs: notifPrefs(saved.find((p) => p.id === dev.miembro), dev.hora) };
   });
@@ -77,8 +77,8 @@ for (const hogar of hogares) {
       if (Object.entries(patch).some(([k, v]) => !isDeepStrictEqual(v, dev[k]))) await doc.ref.update(patch);
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) {
-        console.log(`Suscripción caducada, se marca (${doc.id})`);
-        await doc.ref.update({ caducada: true }); // la app la renueva al abrirse
+        console.log(`Suscripción caducada, se elimina (${doc.id})`);
+        await doc.ref.delete();
       } else {
         process.exitCode = 1;
         console.error(`Fallo enviando a ${doc.id}:`, e.statusCode || '', e.body || e.message);

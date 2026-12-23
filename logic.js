@@ -106,12 +106,12 @@ export function notifPrefs(saved, oldHora) {
   if (!saved?.tarde && Number.isFinite(oldHora)) out.tarde.hora = `${pad(oldHora)}:00`; // hora elegida en la versión anterior
   return out;
 }
-/** Día al que corresponde el recordatorio si toca ahora (hasta 6 h después de su hora, por si GitHub se retrasa), o null. */
+/** Día al que corresponde el recordatorio si toca ahora (hasta 3 h después de su hora), o null. */
 export function dueSlot(hora, wc) {
   const [h, m] = String(hora).split(':').map(Number);
   let at = new Date(wc.getFullYear(), wc.getMonth(), wc.getDate(), h, m);
   if (at > wc) at = new Date(wc.getFullYear(), wc.getMonth(), wc.getDate() - 1, h, m);
-  return wc - at <= 6 * 36e5 ? ymd(at) : null;
+  return wc - at <= 3 * 36e5 ? ymd(at) : null;
 }
 /** ¿Se cobra este gasto fijo ese día? */
 export function paysOn(g, day) {
@@ -130,7 +130,7 @@ const list = (a) => a.slice(0, 3).join(', ') + (a.length > 3 ? ` y ${a.length - 
  */
 export function notificaciones(dev, prefs, data, now = new Date()) {
   const out = { msgs: [], patch: {} };
-  if (!dev || dev.activo === false || dev.caducada || !dev.sub) return out;
+  if (!dev || dev.activo === false || !dev.sub) return out;
   let wc;
   try { wc = wallClock(dev.tz || 'Europe/Madrid', now); } catch { wc = wallClock('Europe/Madrid', now); }
   const me = dev.miembro;
@@ -185,6 +185,3 @@ export function notificaciones(dev, prefs, data, now = new Date()) {
   out.patch.notified = [...seen].slice(-300);
   return out;
 }
-
-/** Solo los campos que se han cambiado en el formulario: así no se pisa lo que haya tocado el otro móvil. */
-export const changes = (now, before) => Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])));

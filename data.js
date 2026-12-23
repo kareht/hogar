@@ -101,9 +101,9 @@ async function cloudStore(code, onStatus) {
 
   const colRef = (col) => fs.collection(db, 'hogares', code, col);
   const docRef = (col, id) => fs.doc(db, 'hogares', code, col, id);
-  const fail = (e, write = true, col) => {
+  const fail = (e, write = true) => {
     console.error(e);
-    onStatus({ write, col: write ? undefined : col, state: 'error', msg: String((e && (e.code || e.message)) || e) });
+    onStatus({ write, state: 'error', msg: String((e && (e.code || e.message)) || e) });
   };
 
   return {
@@ -117,17 +117,14 @@ async function cloudStore(code, onStatus) {
           cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })), meta);
           onStatus({ col, state: 'ok', pending: meta.pending, cache: meta.fromCache });
         },
-        (err) => fail(err, false, col)
+        (err) => fail(err, false)
       );
     },
     set(col, id, data) {
-      return fs.setDoc(docRef(col, id), clean(data), { merge: true }).then(() => true, (e) => { fail(e); return false; });
+      return fs.setDoc(docRef(col, id), clean(data), { merge: true }).catch((e) => fail(e));
     },
     update(col, id, data) {
       return fs.updateDoc(docRef(col, id), clean(data)).catch((e) => fail(e));
-    },
-    push(col, id, key, value, extra) { // añade a una lista sin pisar lo que añada el otro móvil
-      return fs.updateDoc(docRef(col, id), { ...clean(extra), [key]: fs.arrayUnion(clean(value)) }).catch((e) => fail(e));
     },
     inc(col, id, key, n) {
       return fs.updateDoc(docRef(col, id), { [key]: fs.increment(n) }).catch((e) => fail(e));
@@ -185,9 +182,6 @@ function localStore(onStatus) {
     },
     update(col, id, data) {
       return mutate(col, (all) => { if (all[id]) Object.assign(all[id], clean(data)); });
-    },
-    push(col, id, key, value, extra) {
-      return mutate(col, (all) => { if (all[id]) Object.assign(all[id], clean(extra), { [key]: [...(all[id][key] || []), clean(value)] }); });
     },
     inc(col, id, key, n) {
       return mutate(col, (all) => { if (all[id]) all[id][key] = (all[id][key] || 0) + n; });

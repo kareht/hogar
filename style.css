@@ -364,20 +364,3 @@ body.lock #actions { visibility: hidden; }
 .text-btn { color: #e9a23b; font-weight: 700; padding: 10px; }
 .hidden-time { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; padding: 0; border: 0; }
 .comment { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-
-/* Zonas táctiles de 48 px y bordes más visibles */
-.chip, .seg button, .btn.small, .row-main { min-height: 48px; }
-.icon-btn, .icon-btn.back, .mini, .check, .bell, .stepper button { min-width: 48px; min-height: 48px; }
-.act { height: 48px; min-width: 48px; }
-.row-main { display: flex; flex-direction: column; justify-content: center; }
-.switch { position: relative; }
-.switch::after { content: ''; position: absolute; inset: -7px 0; }
-.card, .notif-card { border-color: #3d3d50; }
-.row { border-top-color: #33333f; }
-.notes-btn { margin-bottom: 12px; }
-.set-head { margin: 6px 0 -6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.help { font-size: 13px; color: var(--muted); }
-.help summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; }
-.save-bar { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 10px 20px 20px; background: var(--surface); }
-#stick .chip { min-height: 44px; }
-@media (max-width: 360px) { .act.pill { font-size: 0; gap: 0; padding: 0; width: 48px; } }
