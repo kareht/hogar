@@ -2,14 +2,14 @@ import { openStore, cloudReady, authState, signInGoogle, signOutUser } from './d
 import { vapidPublicKey } from './config.js';
 import {
   pad, ymd, monthKey, parseYmd, addDays, mondayOf, startOfDay,
-  periodKey, isDone, returnDate, nextDue,
+  periodKey, isDone, returnDate, nextDue, addMonths, zonedDate, notifPrefs, changes
 } from './logic.js';
 
 /* =====================================================================
    Nuestro hogar — tareas, compras, menú, recetas, estante y gastos
    ===================================================================== */
 
-const COLS = ['tareas', 'zonas', 'compras', 'menu', 'gastos', 'ajustes', 'recetas', 'secciones', 'estante', 'productos'];
+const COLS = ['tareas', 'zonas', 'compras', 'menu', 'gastos', 'ajustes', 'recetas', 'secciones', 'estante', 'productos', 'eventos', 'miembros', 'notas', 'notif'];
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm';
 const pushReady = cloudReady && !!vapidPublicKey && !/^PEGA/i.test(vapidPublicKey);
 
@@ -35,6 +35,15 @@ function h(tag, props, ...kids) {
     if (kid == null || kid === false) continue;
     el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
   }
+  if (props?.onclick && /^(div|section)$/.test(tag) && props.class !== 'overlay') {
+    if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    el.addEventListener('keydown', (e) => {
+      if (e.target === el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); el.click(); }
+    });
+  }
+  if (props?.placeholder && !el.hasAttribute('aria-label')) el.setAttribute('aria-label', props.placeholder);
+  if (props?.class === 'group-title') { el.setAttribute('role', 'heading'); el.setAttribute('aria-level', '2'); }
   return el;
 }
 
@@ -48,7 +57,11 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
 const sum = (arr) => arr.reduce((a, b) => a + b, 0);
 const eur = (n) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(n || 0);
-const parseNum = (s) => Number(String(s).replace(/\s/g, '').replace(',', '.'));
+const parseNum = (s) => {
+  let t = String(s).replace(/[\s€]/g, '');
+  if (/^[1-9]\d{0,2}(\.\d{3})+(,\d*)?$/.test(t)) t = t.replace(/\./g, ''); // punto de miles
+  return Number(t.replace(',', '.'));
+};
 const lines = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Boolean);
 const byOrder = (arr) => [...arr].sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)));
 const fmtLong = (d) => cap(d.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' }));
@@ -90,6 +103,7 @@ const I = {
   recetas: svg('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
   estante: svg('<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>'),
   gastos: svg('<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><path d="M1 10h22"/>'),
+  agenda: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>'),
   inicio: svg('<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>'),
   calendario: svg('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'),
   ajustes: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
@@ -169,38 +183,47 @@ const S = {
     taskView: 'zona', taskFilter: 'todas',
     shopList: 'comida', newUrg: 2, openUrg: null,
     date: ymd(new Date()), followToday: true, openMeal: null,
-    month: monthKey(new Date()), calMonth: monthKey(new Date()), calDay: ymd(new Date()),
+    month: monthKey(new Date()), calDay: ymd(new Date()), calOpen: false, calView: LS.get('hogar_calview') === 'agenda' ? 'agenda' : 'mes',
     recSearch: '', estSearch: '', estSec: 'todas', lastSec: null,
   },
 };
-const ST = { cols: {}, error: null };
+const ST = { cols: {}, errors: {}, error: null };
 
 /* ------------------------- Tareas ------------------------- */
 const isDoneNow = (t) => isDone(t, new Date());
 
 function toggleTask(t) {
   const now = new Date();
-  S.store.set('tareas', t.id, isDone(t, now)
-    ? { doneKey: null, doneDay: null, doneBy: null, doneAt: null }
-    : { doneKey: periodKey(t.freq, now), doneDay: ymd(now), doneBy: S.name, doneAt: Date.now() });
+  S.store.update('tareas', t.id, isDone(t, now)
+    ? { doneKey: null, doneDay: null, doneBy: null, doneById: null, doneAt: null }
+    : { doneKey: periodKey(t.freq, now), doneDay: ymd(now), doneBy: S.name, doneById: myId(), doneAt: Date.now() });
 }
 function toggleMute(t) {
-  S.store.set('tareas', t.id, { silenciada: !t.silenciada });
+  S.store.update('tareas', t.id, { silenciada: !t.silenciada });
   toast(t.silenciada ? `🔔 Avisos activados para «${t.name}»` : `🔕 Sin avisos para «${t.name}»`);
 }
 const zoneOf = (id) => S.data.zonas.find((z) => z.id === id);
 
 /* ------------------------- Menú -> compra ------------------------- */
+const itemName = (c) => norm(c.orig || c.name); // orig: nombre antes de renombrarlo en la lista
+/* Quita un ingrediente, salvo que otra comida de hoy en adelante lo necesite. */
+function dropItem(c, gone) {
+  const other = S.data.menu.find((m) => !gone.includes(m.id) && String(m.id).slice(0, 10) >= ymd(new Date()) &&
+    (m.ingredientes || []).some((i) => norm(i) === itemName(c)));
+  if (other) S.store.update('compras', c.id, { src: other.id });
+  else S.store.del('compras', c.id);
+}
 function syncIngredients(key, ingredientes) {
   const mine = S.data.compras.filter((c) => c.src === key);
   const want = new Map();
   ingredientes.forEach((i) => { const n = norm(i); if (n && !want.has(n)) want.set(n, i.trim()); });
 
-  mine.forEach((c) => { if (!c.done && !want.has(norm(c.name))) S.store.del('compras', c.id); });
+  mine.forEach((c) => { if (!c.done && !want.has(itemName(c))) dropItem(c, [key]); });
 
   const pendingFood = new Set(S.data.compras
-    .filter((c) => (c.lista || 'comida') === 'comida' && !c.done).map((c) => norm(c.name)));
-  const mineNames = new Set(mine.map((c) => norm(c.name)));
+    .filter((c) => (c.lista || 'comida') === 'comida' && !c.done).map(itemName));
+  // Una receta se puede volver a comprar; una comida ya comprada no se repite al reeditarla.
+  const mineNames = new Set(mine.filter((c) => !c.done || !key.startsWith('receta_')).map(itemName));
   let added = 0;
   for (const [n, label] of want) {
     if (mineNames.has(n) || pendingFood.has(n)) continue;
@@ -209,33 +232,67 @@ function syncIngredients(key, ingredientes) {
   }
   return added;
 }
-function removeMealItems(key) {
-  S.data.compras.filter((c) => c.src === key && !c.done).forEach((c) => S.store.del('compras', c.id));
+function removeMealItems(...keys) {
+  S.data.compras.filter((c) => keys.includes(c.src) && !c.done).forEach((c) => dropItem(c, keys));
+}
+function addToList(name, lista) {
+  if (S.data.compras.some((c) => (c.lista || 'comida') === lista && !c.done && norm(c.name) === norm(name))) { toast('Ya está en la lista'); return; }
+  S.store.add('compras', { name, lista, urg: 2, done: false, doneBy: null, doneAt: null, src: null });
+  toast('🛒 Añadido a la compra');
 }
 
 /* ------------------------- Hojas (ventanas) y avisos ------------------------- */
-function openSheet(title, build, onClose) {
+function openSheet(title, build, onClose, opts = {}) {
   const root = $('#sheet-root');
   const overlay = h('div', { class: 'overlay', onclick: (e) => { if (e.target === overlay) close(); } });
   const body = h('div', { class: 'sheet-body' });
-  const panel = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' },
+  const opener = document.activeElement;
+  const panel = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, tabIndex: -1 },
     h('div', { class: 'sheet-head' },
       h('h2', {}, title),
       h('button', { class: 'icon-btn', 'aria-label': 'Cerrar', onclick: () => close() }, '✕')),
     body);
+  if (opts.center) overlay.classList.add('center');
+  if (opts.swipeDown) {
+    const head = panel.firstChild;
+    head.classList.add('drag');
+    if (opts.cancel) { // «Cancelar» a la izquierda y título centrado
+      head.classList.add('with-cancel');
+      const x = head.querySelector('button');
+      x.textContent = 'Cancelar'; x.classList.add('cancel'); head.prepend(x);
+    }
+    let y0 = null; let dy = 0;
+    panel.addEventListener('touchstart', (e) => { y0 = head.contains(e.target) || body.scrollTop <= 0 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+    panel.addEventListener('touchmove', (e) => {
+      if (y0 == null) return;
+      dy = e.touches[0].clientY - y0;
+      if (dy > 0) { if (e.cancelable) e.preventDefault(); panel.style.transform = `translateY(${dy}px)`; }
+    }, { passive: false });
+    panel.addEventListener('touchend', () => { panel.style.transform = ''; if (y0 != null && dy > 90) close(); y0 = null; });
+  }
   overlay.append(panel);
   root.append(overlay);
   document.body.classList.add('lock');
+  if (!history.state?.sheet) history.pushState({ tab: S.tab, sheet: true }, '');
+  lockBackground();
   let closed = false;
   function close() {
     if (closed) return;
     closed = true;
     overlay.remove();
     if (!root.children.length) document.body.classList.remove('lock');
+    lockBackground();
     if (onClose) onClose();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
   }
   build(body, close);
+  if (!panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
   return close;
+}
+function lockBackground() {
+  const sheets = [...$('#sheet-root').children];
+  sheets.forEach((o, i) => { o.inert = i < sheets.length - 1; });
+  ['#stick', '#view', '#tabs'].forEach((s) => { $(s).inert = sheets.length > 0; });
 }
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -253,13 +310,23 @@ function toast(msg) {
 }
 
 /* ------------------------- Componentes de formulario ------------------------- */
-const field = (label, input, hint) =>
-  h('div', { class: 'field' }, h('label', {}, label), input, hint && h('div', { class: 'hint' }, hint));
+const field = (label, input, hint) => {
+  if (!/^(INPUT|SELECT|TEXTAREA)$/.test(input.tagName)) input.setAttribute('role', 'group');
+  input.setAttribute('aria-label', label);
+  return h('div', { class: 'field' }, h('label', {}, label), input, hint && h('div', { class: 'hint' }, hint));
+};
+function bad(el) {
+  el.classList.add('err');
+  el.setAttribute('aria-invalid', 'true');
+  el.focus();
+  el.addEventListener('input', () => { el.classList.remove('err'); el.removeAttribute('aria-invalid'); }, { once: true });
+  toast('Revisa el campo marcado');
+}
 
 function chipGroup(options, value, onChange) {
   let current = value;
   const wrap = h('div', { class: 'chips', style: 'flex-wrap:wrap' });
-  const paint = () => wrap.querySelectorAll('.chip').forEach((b) => b.classList.toggle('on', b.dataset.v === String(current)));
+  const paint = () => wrap.querySelectorAll('.chip').forEach((b) => { const on = b.dataset.v === String(current); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   options.forEach(([v, label, extra]) => {
     wrap.append(h('button', {
       type: 'button', class: 'chip', 'data-v': String(v),
@@ -273,7 +340,7 @@ const bubble = (v, cls = '') => h('span', { class: `bubble b${v} ${cls}` });
 
 function seg(options, value, onPick) {
   return h('div', { class: 'seg' }, options.map(([v, label]) =>
-    h('button', { type: 'button', class: String(v) === String(value) ? 'on' : '', onclick: () => onPick(v) }, label)));
+    h('button', { type: 'button', class: String(v) === String(value) ? 'on' : '', 'aria-pressed': String(String(v) === String(value)), onclick: () => onPick(v) }, label)));
 }
 
 const searchBox = (value, placeholder, onInput) => {
@@ -288,7 +355,7 @@ function chromeTareas(box) {
   box.append(
     seg([['zona', 'Por zona'], ['freq', 'Por frecuencia']], U.taskView, (v) => { U.taskView = v; refresh(); }),
     h('div', { class: 'chips' }, [['todas', 'Todas'], ['pendientes', 'Pendientes'], ['hechas', 'Hechas']].map(([v, l]) =>
-      h('button', { class: 'chip' + (U.taskFilter === v ? ' on' : ''), onclick: () => { U.taskFilter = v; refresh(); } }, l))),
+      h('button', { class: 'chip' + (U.taskFilter === v ? ' on' : ''), 'aria-pressed': String(U.taskFilter === v), onclick: () => { U.taskFilter = v; refresh(); } }, l))),
   );
 }
 
@@ -361,12 +428,14 @@ function taskRow(t, showZone) {
   const back = d ? returnDate(t) : null;
   const desde = t.modo === 'desde' && t.freq !== 'unica';
   return h('div', { class: 'row' + (d ? ' done' : '') },
-    h('button', { class: 'check' + (d ? ' on' : ''), 'aria-label': d ? 'Marcar como pendiente' : 'Marcar como hecha', onclick: () => toggleTask(t) }, icon('check', '')),
+    h('button', { class: 'check' + (d ? ' on' : ''), 'aria-label': `${d ? 'Marcar como pendiente' : 'Marcar como hecha'}: ${t.name}`, onclick: () => toggleTask(t) }, icon('check', '')),
     h('div', { class: 'row-main', onclick: () => taskSheet(t) },
       h('div', { class: 'row-title' }, t.name),
       h('div', { class: 'row-meta' },
         h('span', { class: `pill f-${t.freq}`, title: desde ? 'Se cuenta desde que la haces' : '' }, (FREQ_LABEL[t.freq] || t.freq) + (desde ? ' ⟳' : '')),
         showZone && z && h('span', {}, `${z.emoji} ${z.name}`),
+        whoNames(t.asignada) && h('span', {}, `👤 ${whoNames(t.asignada)}`),
+        t.comments?.length && h('span', {}, `💬 ${t.comments.length}`),
         d && t.doneBy && h('span', { class: 'by' }, `✓ ${t.doneBy}`),
         back && h('span', {}, `↻ ${fmtBack(back)}`))),
     !d && h('button', {
@@ -387,15 +456,41 @@ function taskSheet(t, preZona) {
     let modo = t?.modo || 'fijo';
     let silenciada = !!t?.silenciada;
     const modoBox = field('¿Cuándo vuelve a tocar?',
-      chipGroup([['fijo', '📅 Siempre el mismo día'], ['desde', '⟳ Desde que la hago']], modo, (v) => { modo = v; }).el,
-      'Mismo día: se reinicia en fecha fija (diaria cada día, semanal cada lunes, quincenal los días 1 y 16, mensual el día 1, anual el 1 de enero). Desde que la hago: la cuenta empieza al marcarla; si la haces un martes, la semanal vuelve a tocar el martes siguiente.');
+      chipGroup([['fijo', '📅 Siempre el mismo día'], ['desde', '⟳ Desde que la hago']], modo, (v) => { modo = v; }).el);
+    modoBox.append(h('details', { class: 'help' }, h('summary', {}, 'ⓘ ¿Qué diferencia hay?'),
+      'Mismo día: se reinicia en fecha fija (diaria cada día, semanal cada lunes, quincenal los días 1 y 16, mensual el día 1, anual el 1 de enero). Desde que la hago: la cuenta empieza al marcarla; si la haces un martes, la semanal vuelve a tocar el martes siguiente.'));
     const fg = chipGroup(FREQS.map((f) => [f.id, f.label]), freq, (v) => { freq = v; modoBox.hidden = v === 'unica'; });
     modoBox.hidden = freq === 'unica';
+    const assigned = new Set(t?.asignada || []);
+    const assignChips = h('div', { class: 'chips wrap' }, members().map((m) => {
+      const b = h('button', { type: 'button', class: 'chip' + (assigned.has(m.id) ? ' on' : ''), 'aria-pressed': String(assigned.has(m.id)) }, m.name);
+      b.addEventListener('click', () => {
+        if (assigned.has(m.id)) assigned.delete(m.id); else assigned.add(m.id);
+        b.classList.toggle('on', assigned.has(m.id)); b.setAttribute('aria-pressed', assigned.has(m.id));
+      });
+      return b;
+    }));
+    let comments = [...(t?.comments || [])];
+    const commentList = h('div', {});
+    const paintComments = () => commentList.replaceChildren(...comments.map((c) => h('div', { class: 'comment' }, h('b', {}, whoNames([c.by]) || '—'), ' ', c.text)));
+    paintComments();
+    const commentIn = h('input', { type: 'text', placeholder: 'Escribe un comentario…', maxLength: 300 });
+    const comment = () => {
+      const text = commentIn.value.trim();
+      if (!text) return;
+      const c = { by: myId(), at: Date.now(), text };
+      comments = [...(S.data.tareas.find((x) => x.id === t.id)?.comments || comments).filter((x) => x.at !== c.at), c];
+      S.store.push('tareas', t.id, 'comments', c, { commentedAt: c.at });
+      commentIn.value = ''; paintComments();
+    };
+    const read = () => ({ name: name.value.trim(), zona: zona.value, freq, modo: freq === 'unica' ? 'fijo' : modo, silenciada, asignada: [...assigned] });
+    const before = read();
     const save = () => {
-      const n = name.value.trim();
-      if (!n) { name.classList.add('err'); name.focus(); return; }
-      const data = { name: n, zona: zona.value, freq, modo: freq === 'unica' ? 'fijo' : modo, silenciada };
-      if (t) S.store.set('tareas', t.id, data);
+      let data = read();
+      if (!data.name) { bad(name); return; }
+      if (t) data = changes(data, before);
+      if (data.asignada?.some((id) => !(t?.asignada || []).includes(id))) Object.assign(data, { assignedAt: Date.now(), assignedBy: myId() });
+      if (t) { if (Object.keys(data).length) S.store.update('tareas', t.id, data); }
       else S.store.add('tareas', { ...data, doneKey: null, doneDay: null, doneBy: null, doneAt: null });
       close();
     };
@@ -403,12 +498,14 @@ function taskSheet(t, preZona) {
     body.append(
       field('¿Qué hay que hacer?', name),
       field('Zona de la casa', zona),
+      field('Asignada a', assignChips, 'Opcional. Sin nadie asignado, es de los dos.'),
       field('¿Cada cuánto?', fg.el, '«Puntual» es para cosas que se hacen una vez (poner estantería, cortinas…).'),
       modoBox,
-      field('Aviso diario en el móvil', chipGroup([['no', '🔔 Avisarme'], ['si', '🔕 Silenciar']], silenciada ? 'si' : 'no', (v) => { silenciada = v === 'si'; }).el,
-        'Si la tarea está sin hacer, recibirás un aviso al día (se activa en Ajustes).'),
-      h('button', { class: 'btn primary', onclick: save }, 'Guardar'),
-      t && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar esta tarea?')) { S.store.del('tareas', t.id); close(); } } }, 'Borrar tarea'));
+      field('Aviso diario en el móvil', chipGroup([['no', '🔔 Avisarme'], ['si', '🔕 Silenciar']], silenciada ? 'si' : 'no', (v) => { silenciada = v === 'si'; }).el),
+      t && h('div', { class: 'field' }, h('label', {}, 'Comentarios'), commentList,
+        h('div', { class: 'row-inline' }, commentIn, h('button', { type: 'button', class: 'btn small ghost', style: 'width:auto', onclick: comment }, 'Enviar'))),
+      t && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar esta tarea?')) { S.store.del('tareas', t.id); close(); } } }, 'Borrar tarea'),
+      h('div', { class: 'save-bar' }, h('button', { class: 'btn primary', onclick: save }, 'Guardar')));
     if (!t) setTimeout(() => name.focus(), 60);
   });
 }
@@ -429,11 +526,11 @@ function manageSheet({ title, col, defEmoji, placeholder, countOf, countText, fo
     };
     nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     const paint = () => {
-      if (listEl.contains(document.activeElement)) return;
+      if (document.activeElement?.tagName === 'INPUT' && listEl.contains(document.activeElement)) return;
       listEl.replaceChildren(...byOrder(S.data[col]).map((z) => {
         const e = h('input', { type: 'text', value: z.emoji || '', maxLength: 4, 'aria-label': 'Emoji' });
         const n = h('input', { type: 'text', value: z.name || '', maxLength: 30, 'aria-label': 'Nombre' });
-        const save = () => { if (n.value.trim()) S.store.set(col, z.id, { name: n.value.trim(), emoji: e.value.trim() || defEmoji }); };
+        const save = () => { if (n.value.trim()) S.store.update(col, z.id, { name: n.value.trim(), emoji: e.value.trim() || defEmoji }); };
         e.addEventListener('change', save);
         n.addEventListener('change', save);
         const count = countOf(z.id);
@@ -530,24 +627,25 @@ function shopRow(c) {
   return h('div', { class: 'shop' + (c.done ? ' done' : '') },
     h('div', { class: 'row' },
       h('button', {
-        class: 'check' + (c.done ? ' on' : ''), 'aria-label': c.done ? 'Desmarcar' : 'Marcar como comprado',
-        onclick: () => S.store.set('compras', c.id, c.done
+        class: 'check' + (c.done ? ' on' : ''), 'aria-label': `${c.done ? 'Desmarcar' : 'Marcar como comprado'}: ${c.name}`,
+        onclick: () => S.store.update('compras', c.id, c.done
           ? { done: false, doneBy: null, doneAt: null }
           : { done: true, doneBy: S.name, doneAt: Date.now() }),
       }, icon('check', '')),
       h('div', { class: 'row-main', onclick: () => shopSheet(c) },
         h('div', { class: 'row-title' }, c.name),
-        (c.src || (c.done && c.doneBy)) && h('div', { class: 'row-meta' },
+        (!c.done || c.src || c.doneBy) && h('div', { class: 'row-meta' },
+          !c.done && h('span', {}, URG.find((u) => u.v === urgOf(c)).label),
           c.src && h('span', {}, '🍽️ del menú'),
           c.done && c.doneBy && h('span', { class: 'by' }, `✓ ${c.doneBy}`))),
       !c.done && h('button', {
-        class: 'bubble-btn', 'aria-label': 'Cambiar urgencia',
+        class: 'bubble-btn', 'aria-label': `Urgencia de ${c.name}: ${URG.find((u) => u.v === urgOf(c)).label}. Cambiar`,
         onclick: () => { S.ui.openUrg = open ? null : c.id; renderView(); },
       }, bubble(urgOf(c)))),
     open && h('div', { class: 'urg-pick' }, URG.map((u) =>
       h('button', {
         class: 'urg-opt' + (urgOf(c) === u.v ? ' on' : ''),
-        onclick: () => { S.ui.openUrg = null; S.store.set('compras', c.id, { urg: u.v }); renderView(); },
+        onclick: () => { S.ui.openUrg = null; S.store.update('compras', c.id, { urg: u.v }); renderView(); },
       }, bubble(u.v), u.label))));
 }
 
@@ -558,12 +656,15 @@ function shopSheet(c) {
     let urg = urgOf(c);
     const lg = chipGroup([['comida', '🥕 Comida'], ['hogar', '🔧 Hogar']], lista, (v) => { lista = v; });
     const ug = chipGroup(URG.map((u) => [u.v, u.label, bubble(u.v)]), urg, (v) => { urg = v; });
+    const read = () => ({ name: name.value.trim(), lista, urg });
+    const before = read();
     body.append(
       field('Artículo', name), field('Lista', lg.el), field('Urgencia', ug.el),
       h('button', { class: 'btn primary', onclick: () => {
         const n = name.value.trim();
-        if (!n) { name.classList.add('err'); return; }
-        S.store.set('compras', c.id, { name: n, lista, urg });
+        if (!n) { bad(name); return; }
+        const diff = changes(read(), before);
+        if (Object.keys(diff).length) S.store.update('compras', c.id, { ...diff, ...(c.src && diff.name ? { orig: c.orig || c.name } : {}) });
         close();
       } }, 'Guardar'),
       h('button', { class: 'btn danger', onclick: () => { S.store.del('compras', c.id); close(); } }, 'Quitar de la lista'));
@@ -596,7 +697,7 @@ function chromeMenu(box) {
       const d = addDays(mon, i);
       const key = ymd(d);
       return h('button', {
-        class: 'chip day' + (key === U.date ? ' on' : '') + (key === today ? ' today' : ''),
+        class: 'chip day' + (key === U.date ? ' on' : '') + (key === today ? ' today' : ''), 'aria-pressed': String(key === U.date),
         onclick: () => { U.date = key; U.followToday = key === today; U.openMeal = null; refresh(); },
       }, h('small', {}, dn), h('b', {}, d.getDate()));
     })));
@@ -631,7 +732,8 @@ function viewMenu(root) {
       class: 'link-btn',
       onclick: () => {
         if (!confirm('¿Vaciar el menú de esta semana? También se quitarán de la compra los ingredientes pendientes que vinieron de él.')) return;
-        weekMeals.forEach((m) => { removeMealItems(m.id); S.store.del('menu', m.id); });
+        removeMealItems(...weekMeals.map((m) => m.id));
+        weekMeals.forEach((m) => S.store.del('menu', m.id));
       },
     }, 'Vaciar el menú de esta semana'));
   }
@@ -651,7 +753,7 @@ function mealCard(date, slot) {
   const ing = m.ingredientes || [];
   const steps = m.pasos || [];
   return h('section', { class: 'card meal' },
-    h('div', { class: 'meal-head', onclick: () => { S.ui.openMeal = open ? null : key; renderView(); } },
+    h('div', { class: 'meal-head', 'aria-expanded': String(open), onclick: () => { S.ui.openMeal = open ? null : key; renderView(); } },
       h('div', { class: 'meal-emoji' }, slot.emoji),
       h('div', { style: 'flex:1;min-width:0' },
         h('div', { class: 'meal-slot' }, slot.label),
@@ -699,7 +801,7 @@ function mealSheet(date, slot, m) {
       saveRecBox,
       h('button', { class: 'btn primary', onclick: () => {
         const n = name.value.trim();
-        if (!n) { name.classList.add('err'); name.focus(); return; }
+        if (!n) { bad(name); return; }
         const key = `${date}_${slot.id}`;
         const ingredientes = lines(ing.value);
         const pasos = lines(steps.value);
@@ -805,9 +907,14 @@ function recetaForm(r) {
     const file = h('input', { type: 'file', accept: 'image/*' });
     file.addEventListener('change', async () => {
       if (!file.files[0]) return;
+      const saveBtn = body.querySelector('.btn.primary');
+      saveBtn.disabled = true;
       try { foto = await compressImage(file.files[0]); preview.src = foto; preview.hidden = false; }
       catch { toast('No se pudo leer la imagen'); }
+      saveBtn.disabled = false;
     });
+    const read = () => ({ nombre: name.value.trim(), tipo, ingredientes: lines(ing.value), pasos: lines(steps.value), notas: notas.value.trim(), link: link.value.trim(), foto });
+    const before = read();
     body.append(
       field('Nombre', name), field('Tipo', tg.el),
       field('Ingredientes', ing, 'Un ingrediente por línea.'),
@@ -816,9 +923,9 @@ function recetaForm(r) {
       field('Foto', file, 'Opcional. Se reduce automáticamente para que ocupe poco.'), preview,
       h('button', { class: 'btn primary', onclick: () => {
         const n = name.value.trim();
-        if (!n) { name.classList.add('err'); name.focus(); return; }
-        const data = { nombre: n, tipo, ingredientes: lines(ing.value), pasos: lines(steps.value), notas: notas.value.trim(), link: link.value.trim(), foto };
-        if (r) S.store.set('recetas', r.id, data); else S.store.add('recetas', data);
+        if (!n) { bad(name); return; }
+        const data = read();
+        if (r) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('recetas', r.id, diff); } else S.store.add('recetas', data);
         close();
         toast('Receta guardada');
       } }, 'Guardar receta'),
@@ -862,6 +969,7 @@ function chromeEstante(box) {
 function viewEstante(root) {
   const U = S.ui;
   const secs = byOrder(S.data.secciones);
+  if (U.estSec !== 'todas' && !secs.some((s) => s.id === U.estSec)) U.estSec = 'todas';
   const q = norm(U.estSearch);
   const all = S.data.estante;
   const items = all.filter((x) => !q || norm(x.nombre).includes(q));
@@ -872,7 +980,7 @@ function viewEstante(root) {
       h('div', {},
         h('div', { class: 'hero-kicker' }, 'En casa ahora'),
         h('div', { class: 'hero-big' }, `${all.length} producto${all.length === 1 ? '' : 's'}`),
-        h('div', { class: 'hero-kicker', style: 'margin-top:2px' }, `${sum(all.map((x) => x.cantidad || 1))} unidades · ${soon.length ? `⚠️ ${soon.length} caduca(n) pronto o ya caducado(s)` : 'todo en fecha ✓'}`)),
+        h('div', { class: 'hero-kicker', style: 'margin-top:2px' }, `${sum(all.map((x) => x.cantidad ?? 1))} unidades · ${soon.length ? `⚠️ ${soon.length} caduca(n) pronto o ya caducado(s)` : 'todo en fecha ✓'}`)),
       h('div', { class: 'hero-pct' }, '🧊'))));
 
   if (!all.length) {
@@ -912,25 +1020,20 @@ function estRow(it) {
       h('div', { class: 'row-title' }, it.nombre),
       (it.caduca || it.codigo) && h('div', { class: 'row-meta' }, it.caduca && expiryBadge(it.caduca), it.codigo && h('span', {}, `▮▯ ${it.codigo}`))),
     h('div', { class: 'stepper' },
-      h('button', { 'aria-label': 'Quitar uno', onclick: () => {
-        if ((it.cantidad || 1) <= 1) finishedSheet(it);
-        else S.store.set('estante', it.id, { cantidad: (it.cantidad || 1) - 1 });
+      h('button', { 'aria-label': `Quitar uno de ${it.nombre}`, onclick: () => {
+        if ((it.cantidad ?? 1) <= 1) finishedSheet(it);
+        else S.store.inc('estante', it.id, 'cantidad', -1);
       } }, '−'),
-      h('b', {}, it.cantidad || 1),
-      h('button', { 'aria-label': 'Añadir uno', onclick: () => S.store.set('estante', it.id, { cantidad: (it.cantidad || 1) + 1 }) }, '+')));
+      h('b', {}, it.cantidad ?? 1),
+      h('button', { 'aria-label': `Añadir uno de ${it.nombre}`, onclick: () => S.store.inc('estante', it.id, 'cantidad', 1) }, '+')));
 }
 
 function finishedSheet(it) {
   openSheet('Se ha acabado', (body, close) => {
     body.append(
       h('div', {}, `Era la última unidad de «${it.nombre}».`),
-      h('button', { class: 'btn primary', onclick: () => {
-        const dup = S.data.compras.find((c) => (c.lista || 'comida') === 'comida' && !c.done && norm(c.name) === norm(it.nombre));
-        if (!dup) S.store.add('compras', { name: it.nombre, lista: 'comida', urg: 2, done: false, doneBy: null, doneAt: null, src: null });
-        S.store.del('estante', it.id);
-        close();
-        toast('🛒 Añadido a la compra');
-      } }, '🛒 Quitar y añadir a la compra'),
+      [['comida', '🥕 Quitar y apuntar en Comida'], ['hogar', '🔧 Quitar y apuntar en Hogar']].map(([lista, label]) =>
+        h('button', { class: 'btn primary', onclick: () => { addToList(it.nombre, lista); S.store.del('estante', it.id); close(); } }, label)),
       h('button', { class: 'btn ghost', onclick: () => { S.store.del('estante', it.id); close(); } }, 'Solo quitarlo del estante'),
       h('button', { class: 'btn ghost', onclick: () => close() }, 'Cancelar'));
   });
@@ -955,19 +1058,20 @@ function itemSheet(it, preset = {}, onDone) {
     sec.value = secs.some((s) => s.id === init.seccion) ? init.seccion : secs[0].id;
     const exp = h('input', { type: 'date', value: init.caduca });
     const code = h('input', { type: 'text', inputMode: 'numeric', value: init.codigo, placeholder: 'Opcional', maxLength: 30 });
+    const read = () => ({ nombre: name.value.trim(), cantidad: Math.max(it?.cantidad === 0 ? 0 : 1, Math.round(Number(qty.value) || 0)), seccion: sec.value, caduca: exp.value || null, codigo: code.value.replace(/[^A-Za-z0-9_-]/g, '') || null });
+    const before = read();
     const save = () => {
-      const n = name.value.trim();
-      if (!n) { name.classList.add('err'); name.focus(); return; }
-      const q = Math.max(1, Math.round(Number(qty.value) || 1));
-      const codigo = code.value.replace(/[^A-Za-z0-9_-]/g, '') || null;
-      const data = { nombre: n, cantidad: q, seccion: sec.value, caduca: exp.value || null, codigo };
+      const data = read();
+      const { nombre: n, cantidad: q, codigo } = data;
+      if (!n) { bad(name); return; }
       S.ui.lastSec = data.seccion;
-      if (it) S.store.set('estante', it.id, data);
+      if (it) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('estante', it.id, diff); }
       else {
         const dup = codigo && S.data.estante.find((x) => x.codigo === codigo && x.seccion === data.seccion);
         if (dup) {
-          S.store.set('estante', dup.id, { cantidad: (dup.cantidad || 1) + q, nombre: n, caduca: data.caduca || dup.caduca || null });
-          toast(`${n}: ahora ${(dup.cantidad || 1) + q}`);
+          S.store.update('estante', dup.id, { nombre: n, caduca: [data.caduca, dup.caduca].filter(Boolean).sort()[0] || null });
+          S.store.inc('estante', dup.id, 'cantidad', q);
+          toast(`${n}: ahora ${(dup.cantidad ?? 1) + q}`);
         } else S.store.add('estante', { ...data, addedAt: Date.now() });
       }
       if (codigo) S.store.set('productos', codigo, { nombre: n });
@@ -975,16 +1079,13 @@ function itemSheet(it, preset = {}, onDone) {
     };
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
     body.append(
-      preset.codigo && !preset.nombre && !prev && h('div', { class: 'banner', style: 'margin:0' }, 'No conozco este código. Escribe el nombre y la próxima vez se rellenará solo.'),
+      preset.codigo && !preset.nombre && !prev && h('div', { class: 'banner', style: 'margin:0' }, navigator.onLine ? 'No he encontrado este código. Escribe el nombre y la próxima vez se rellenará solo.' : 'Sin conexión: no he podido buscar el código. Escribe el nombre.'),
       field('Producto', name),
       h('div', { class: 'two', style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' }, field('Cantidad', qty), field('Dónde', sec)),
       field('Caducidad (opcional)', exp),
       field('Código de barras', code),
       h('button', { class: 'btn primary', onclick: save }, it ? 'Guardar' : 'Añadir al estante'),
-      it && h('button', { class: 'btn ghost', onclick: () => {
-        S.store.add('compras', { name: it.nombre, lista: 'comida', urg: 2, done: false, doneBy: null, doneAt: null, src: null });
-        toast('🛒 Añadido a la compra');
-      } }, '🛒 Añadir a la compra'),
+      it && h('button', { class: 'btn ghost', onclick: () => addToList(it.nombre, 'comida') }, '🛒 Añadir a la compra'),
       it && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Quitar este producto del estante?')) { S.store.del('estante', it.id); close(); } } }, 'Quitar del estante'));
     if (!it) setTimeout(() => (init.nombre ? qty : name).focus(), 80);
   }, onDone);
@@ -1010,9 +1111,10 @@ async function lookupProduct(code) {
 }
 
 function scanSheet() {
-  let stream = null; let ctl = null; let timer = null;
+  let stream = null; let ctl = null; let timer = null; let closed = false;
   let paused = false; let last = ''; let lastAt = 0;
   const stop = () => {
+    closed = true;
     clearInterval(timer);
     if (ctl) { try { ctl.stop(); } catch { /* nada */ } }
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -1020,7 +1122,7 @@ function scanSheet() {
   openSheet('📷 Escanear producto', (body) => {
     const video = h('video', { class: 'scan-video', playsinline: true, autoplay: true, muted: true });
     video.muted = true;
-    const status = h('div', { class: 'tag', style: 'text-align:center', id: 'scanStatus' }, 'Iniciando cámara…');
+    const status = h('div', { class: 'tag', style: 'text-align:center', id: 'scanStatus', role: 'status' }, 'Iniciando cámara…');
     const manual = h('input', { type: 'text', inputMode: 'numeric', placeholder: 'o escribe el código (EAN)', maxLength: 30 });
 
     const onCode = async (raw) => {
@@ -1055,6 +1157,7 @@ function scanSheet() {
           const want = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39'].filter((f) => supported.includes(f));
           const det = new BarcodeDetector(want.length ? { formats: want } : undefined);
           stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false });
+          if (closed) return stop();
           video.srcObject = stream;
           await video.play();
           timer = setInterval(async () => {
@@ -1065,6 +1168,7 @@ function scanSheet() {
           const mod = await import(ZXING);
           const reader = new mod.BrowserMultiFormatReader();
           ctl = await reader.decodeFromConstraints({ video: { facingMode: { ideal: 'environment' } }, audio: false }, video, (res) => { if (res) onCode(res.getText()); });
+          if (closed) return stop();
         }
         status.textContent = 'Apunta al código de barras del producto';
       } catch (e) {
@@ -1080,6 +1184,8 @@ function scanSheet() {
 const fixedMonths = (g) => FIXED.find((f) => f.id === g.periodo)?.months || 1;
 const monthly = (g) => (Number(g.importe) || 0) / fixedMonths(g);
 
+const startOf = (g) => g.desde || ymd(g.createdAt ? new Date(g.createdAt) : new Date());
+const activeIn = (g, key) => startOf(g).slice(0, 7) <= key && (!g.hasta || key <= g.hasta);
 const monthsSince = (startYmd, now) => {
   const st = parseYmd(startYmd);
   if (st > now) return 0;
@@ -1090,13 +1196,12 @@ function gastosAcumulado(now = new Date()) {
   const hoy = ymd(now);
   const ocas = sum(S.data.gastos.filter((g) => g.tipo === 'ocasional' && g.fecha && String(g.fecha) <= hoy).map((g) => Number(g.importe) || 0));
   const fijos = sum(S.data.gastos.filter((g) => g.tipo === 'fijo').map((g) => {
-    const start = g.desde || (g.createdAt ? ymd(new Date(g.createdAt)) : hoy);
-    return monthly(g) * monthsSince(start, now);
+    return monthly(g) * monthsSince(startOf(g), g.hasta && g.hasta < monthKey(now) ? parseYmd(g.hasta + '-28') : now);
   }));
   return ocas + fijos;
 }
 function gastosMes(key) {
-  const fijos = S.data.gastos.filter((g) => g.tipo === 'fijo');
+  const fijos = S.data.gastos.filter((g) => g.tipo === 'fijo' && activeIn(g, key));
   const ocas = S.data.gastos.filter((g) => g.tipo === 'ocasional' && String(g.fecha || '').slice(0, 7) === key);
   return sum(fijos.map(monthly)) + sum(ocas.map((g) => Number(g.importe) || 0));
 }
@@ -1112,7 +1217,7 @@ function chromeGastos(box) {
 function viewGastos(root) {
   const U = S.ui;
   const all = S.data.gastos;
-  const fijos = all.filter((g) => g.tipo === 'fijo').sort((a, b) => String(a.concepto).localeCompare(String(b.concepto)));
+  const fijos = all.filter((g) => g.tipo === 'fijo' && activeIn(g, U.month)).sort((a, b) => String(a.concepto).localeCompare(String(b.concepto)));
   const ocas = all.filter((g) => g.tipo === 'ocasional' && String(g.fecha || '').slice(0, 7) === U.month)
     .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
   const fijoMes = sum(fijos.map(monthly));
@@ -1181,6 +1286,13 @@ function gastoSheet(g, tipoPreset) {
     const paint = () => { fixedBox.hidden = tipo !== 'fijo'; occBox.hidden = tipo !== 'ocasional'; };
     const tg = chipGroup([['ocasional', '🧾 Ocasional'], ['fijo', '🔁 Fijo / suscripción']], tipo, (v) => { tipo = v; paint(); });
     paint();
+    const read = () => {
+      const base = { tipo, concepto: concepto.value.trim(), importe: parseNum(importe.value) };
+      return tipo === 'fijo'
+        ? { ...base, periodo, desde: desde.value || ymd(new Date()), fecha: null, pagadoPor: null }
+        : { ...base, periodo: null, desde: null, fecha: fecha.value || ymd(new Date()), pagadoPor: quien.value.trim() || S.name };
+    };
+    const before = read();
     body.append(
       !g && field('Tipo de gasto', tg.el),
       field('Concepto', concepto),
@@ -1189,17 +1301,25 @@ function gastoSheet(g, tipoPreset) {
       h('button', { class: 'btn primary', onclick: () => {
         const n = concepto.value.trim();
         const v = parseNum(importe.value);
-        if (!n) { concepto.classList.add('err'); concepto.focus(); return; }
-        if (!Number.isFinite(v) || v <= 0) { importe.classList.add('err'); importe.focus(); return; }
-        const data = tipo === 'fijo'
-          ? { tipo, concepto: n, importe: v, periodo, desde: desde.value || ymd(new Date()), fecha: null, pagadoPor: null }
-          : { tipo, concepto: n, importe: v, periodo: null, desde: null, fecha: fecha.value || ymd(new Date()), pagadoPor: quien.value.trim() || S.name };
-        if (g) S.store.set('gastos', g.id, data); else S.store.add('gastos', data);
+        if (!n) { bad(concepto); return; }
+        if (!Number.isFinite(v) || v <= 0) { bad(importe); return; }
+        const data = read();
+        const now = monthKey(new Date());
+        if (g && tipo === 'fijo' && (v !== Number(g.importe) || periodo !== g.periodo) && !g.hasta && startOf(g).slice(0, 7) < now &&
+          confirm('¿El cambio vale desde este mes?\nAceptar: los meses anteriores conservan el importe antiguo.\nCancelar: corregir también los anteriores.')) {
+          S.store.update('gastos', g.id, { hasta: shiftMonth(now, -1) });
+          S.store.add('gastos', { ...data, desde: ymd(new Date()) });
+        } else if (g) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('gastos', g.id, diff); }
+        else S.store.add('gastos', data);
         if (tipo === 'ocasional') S.ui.month = data.fecha.slice(0, 7);
         close();
         refresh();
       } }, 'Guardar'),
-      g && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar este gasto?')) { S.store.del('gastos', g.id); close(); } } }, 'Borrar'));
+      g && g.tipo === 'fijo' && !g.hasta && h('button', { class: 'btn ghost', onclick: () => {
+        if (!confirm('¿Dar de baja? Se cuenta hasta este mes y se conserva el historial.')) return;
+        S.store.update('gastos', g.id, { hasta: monthKey(new Date()) }); close();
+      } }, '⏹️ Dar de baja'),
+      g && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar este gasto y todo su historial?')) { S.store.del('gastos', g.id); close(); } } }, 'Borrar'));
     if (!g) setTimeout(() => concepto.focus(), 60);
   });
 }
@@ -1226,8 +1346,8 @@ function homeStats() {
 
 function tile({ id, cls, ic, label, num, unit, sub, money, add, addLabel }) {
   const go_ = () => go(id);
-  return h('div', { class: `tile ${cls}`, 'data-tab': id, role: 'button', tabindex: 0, 'aria-label': `${label}: ${num} ${unit}`,
-    onclick: go_, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go_(); } } },
+  return h('div', { class: `tile ${cls}`, 'data-tab': id, role: 'button', tabindex: 0, 'aria-label': `${label}: ${num} ${unit}${sub ? '. ' + sub : ''}`,
+    onclick: go_ },
     h('div', { class: 'tile-top' },
       h('span', { class: 'tile-ic' }, icon(ic)),
       add && h('button', { class: 'tile-add', 'aria-label': addLabel, onclick: (e) => { e.stopPropagation(); add(); } }, icon('plus'))),
@@ -1240,6 +1360,7 @@ function tile({ id, cls, ic, label, num, unit, sub, money, add, addLabel }) {
 function viewInicio(root) {
   const st = homeStats();
   root.append(h('div', { class: 'greet' }, `${greeting()}${S.name ? ', ' + S.name : ''}.`));
+  root.append(h('button', { class: 'btn ghost notes-btn', onclick: notesSheet }, `📝 Notas del hogar (${S.data.notas.length})`));
   root.append(h('div', { class: 'tiles' },
     tile({ id: 'tareas', cls: 't-green', ic: 'tareas', label: 'Tareas', num: st.pendT, unit: plural(st.pendT, 'pendiente', 'pendientes'),
       sub: !st.tareas.length ? 'Sin tareas todavía' : st.pendT === 0 ? '¡Todo hecho! 🎉' : `${st.tareas.length - st.pendT} de ${st.tareas.length} hechas`,
@@ -1253,7 +1374,7 @@ function viewInicio(root) {
       sub: S.data.recetas.length ? 'guardadas' : 'Guarda la primera',
       add: () => recetaForm(null), addLabel: 'Nueva receta' }),
     tile({ id: 'estante', cls: 't-amber', ic: 'estante', label: 'Estante', num: st.est.length, unit: plural(st.est.length, 'producto', 'productos'),
-      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? (() => { const u = sum(st.est.map((x) => x.cantidad || 1)); return `${u} ${plural(u, 'unidad', 'unidades')}`; })() : 'Está vacío'),
+      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? (() => { const u = sum(st.est.map((x) => x.cantidad ?? 1)); return `${u} ${plural(u, 'unidad', 'unidades')}`; })() : 'Está vacío'),
       add: () => itemSheet(null, {}), addLabel: 'Añadir producto' }),
     tile({ id: 'gastos', cls: 't-red', ic: 'gastos', label: 'Gastos', num: eurTile(gastosAcumulado()), unit: 'en total', money: true,
       sub: `Este mes: ${eur(gastosMes(monthKey(new Date())))}`,
@@ -1277,52 +1398,118 @@ function openMenuOn(day) {
   go('menu');
 }
 
-function chromeCalendario(box) {
+const EVENT_COLORS = [['#a78bfa', 'Violeta'], ['#2dd4bf', 'Turquesa'], ['#60a5fa', 'Azul'], ['#4ade80', 'Verde'], ['#fbbf24', 'Ámbar'], ['#fb7185', 'Coral']];
+const HOUR = 56; // px por hora en la agenda (igual que en style.css)
+const localTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid';
+const tzName = (tz) => tz.split('/').pop().replace(/_/g, ' ');
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const myId = () => S.user?.uid || 'local';
+const members = () => byOrder(S.data.miembros);
+const whoNames = (ids) => (ids || []).map((id) => S.data.miembros.find((m) => m.id === id)?.name).filter(Boolean).join(' y ');
+
+/* Inicio y fin del evento en la hora de este móvil. */
+const eventSpan = (ev) => (ev.allDay
+  ? { s: parseYmd(ev.start), e: addDays(parseYmd(ev.end), 1) }
+  : { s: zonedDate(ev.start, ev.from, ev.tz || localTz()), e: zonedDate(ev.end, ev.to, ev.tz || localTz()) });
+function eventsOn(day) {
+  const d0 = parseYmd(day);
+  const d1 = addDays(d0, 1);
+  return S.data.eventos
+    .map((ev) => ({ ev, ...eventSpan(ev) }))
+    .filter((x) => x.s < d1 && (x.e > d0 || +x.s === +d0))
+    .sort((a, b) => (b.ev.allDay - a.ev.allDay) || a.s - b.s);
+}
+const rangeText = (x) => (x.ev.allDay ? 'Todo el día'
+  : ymd(x.s) === ymd(x.e) ? `${hm(x.s)} – ${hm(x.e)}` : `${fmtShort(x.s)} ${hm(x.s)} – ${fmtShort(x.e)} ${hm(x.e)}`);
+
+function calMove(n) {
   const U = S.ui;
-  const move = (n) => {
-    U.calMonth = shiftMonth(U.calMonth, n);
-    U.calDay = U.calMonth === monthKey(new Date()) ? ymd(new Date()) : `${U.calMonth}-01`;
-    refresh();
-  };
-  box.append(h('div', { class: 'month-nav' },
-    h('button', { class: 'icon-btn', 'aria-label': 'Mes anterior', onclick: () => move(-1) }, '‹'),
-    h('div', { class: 'label' }, monthLabel(U.calMonth)),
-    h('button', { class: 'icon-btn', 'aria-label': 'Mes siguiente', onclick: () => move(1) }, '›')));
+  const d = parseYmd(U.calDay);
+  U.calDay = ymd(U.calView === 'mes' && U.calOpen ? addMonths(d, n) : addDays(d, 7 * n));
+  refresh();
+}
+function calExpand(open) { S.ui.calOpen = open; refresh(); }
+
+/* Deslizar: horizontal cambia de semana o mes; vertical despliega o recoge el mes. */
+function swipeable(el, onX, onY) {
+  el.addEventListener('pointerdown', (start) => {
+    const end = (e) => { // en window: el dedo suele soltar fuera del calendario
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (e.type === 'pointercancel') return;
+      const dx = e.clientX - start.clientX;
+      const dy = e.clientY - start.clientY;
+      const x = Math.abs(dx) > Math.abs(dy);
+      if (Math.abs(x ? dx : dy) < 40) return;
+      const eat = (c) => { c.stopPropagation(); c.preventDefault(); };
+      window.addEventListener('click', eat, true); // el gesto no cuenta como toque
+      setTimeout(() => window.removeEventListener('click', eat, true), 0);
+      if (x) onX(dx < 0 ? 1 : -1); else if (onY) onY(dy > 0);
+    };
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
+  return el;
 }
 
-function viewCalendario(root) {
+function chromeCalendario(box) {
   const U = S.ui;
-  const [y, m] = U.calMonth.split('-').map(Number);
-  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
-  const ndays = new Date(y, m, 0).getDate();
   const today = ymd(new Date());
-  const menuDays = new Set(S.data.menu.filter((x) => x.nombre).map((x) => String(x.fecha || x.id).slice(0, 10)));
-  const gastoDays = new Set(S.data.gastos.filter((g) => g.tipo === 'ocasional' && g.fecha).map((g) => g.fecha));
+  const sel = parseYmd(U.calDay);
+  const agenda = U.calView === 'agenda';
+  const month = U.calOpen && !agenda;
+  const mon = mondayOf(sel);
+  const unit = month ? 'Mes' : 'Semana';
 
-  const cells = DAYS_SHORT.map((d) => h('div', { class: 'cal-h' }, d[0]));
-  for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cal-cell blank' }));
-  for (let n = 1; n <= ndays; n++) {
-    const d = new Date(y, m - 1, n);
-    const key = ymd(d);
-    cells.push(h('button', {
-      class: 'cal-cell' + (key === today ? ' today' : '') + (key === U.calDay ? ' sel' : ''),
-      'aria-label': fmtLong(d),
-      onclick: () => { U.calDay = key; renderView(); },
-    }, h('span', {}, n),
-      h('span', { class: 'dots' },
-        menuDays.has(key) && h('i', { class: 'dot m' }),
-        tasksDueOn(d).length > 0 && h('i', { class: 'dot t' }),
-        gastoDays.has(key) && h('i', { class: 'dot g' }))));
+  box.append(h('div', { class: 'cal-nav' },
+    h('button', { class: 'chip', onclick: () => { U.calDay = today; refresh(); scrollToNow(); } }, 'Hoy'),
+    h('span', { class: 'tag' }, String(sel.getFullYear())),
+    h('button', { class: 'icon-btn', 'aria-label': `${unit} anterior`, onclick: () => calMove(-1) }, '‹'),
+    h('button', { class: 'icon-btn', 'aria-label': `${unit} siguiente`, onclick: () => calMove(1) }, '›')));
+
+  let first = mon;
+  let count = 7;
+  if (month) {
+    const one = new Date(sel.getFullYear(), sel.getMonth(), 1);
+    first = mondayOf(one);
+    const last = new Date(sel.getFullYear(), sel.getMonth() + 1, 0);
+    count = Math.round((addDays(mondayOf(last), 7) - first) / 864e5);
   }
-  root.append(h('section', { class: 'card cal-card' }, h('div', { class: 'cal' }, cells),
-    h('div', { class: 'cal-legend' },
-      h('span', {}, h('i', { class: 'dot m' }), 'Comidas'),
-      h('span', {}, h('i', { class: 'dot t' }), 'Tareas que vuelven'),
-      h('span', {}, h('i', { class: 'dot g' }), 'Gastos'))));
+  const days = Array.from({ length: count }, (_, i) => addDays(first, i));
+  const grid = h('div', { class: 'cal' + (agenda ? ' agenda-head' : '') },
+    agenda && h('div'),
+    DAYS_SHORT.map((d) => h('div', { class: 'cal-h' }, d)),
+    agenda && h('div'),
+    days.map((d) => {
+      const key = ymd(d);
+      const evs = eventsOn(key);
+      return h('button', {
+        class: 'cal-cell' + (key === today ? ' today' : '') + (key === U.calDay ? ' sel' : '') + (month && d.getMonth() !== sel.getMonth() ? ' out' : ''),
+        'aria-label': fmtLong(d) + (evs.length ? `, ${evs.length} evento(s)` : ''),
+        'aria-pressed': String(key === U.calDay),
+        onclick: () => { U.calDay = key; refresh(); },
+      }, h('span', {}, d.getDate()),
+      !agenda && h('span', { class: 'dots' }, evs.slice(0, 3).map((x) => h('i', { class: 'dot', style: `background:${x.ev.color}` }))));
+    }));
+  box.append(swipeable(h('div', { class: 'cal-swipe' }, grid,
+    !agenda && h('button', {
+      class: 'cal-handle', 'aria-label': month ? 'Ver solo la semana' : 'Ver el mes completo', 'aria-expanded': String(month),
+      onclick: () => calExpand(!U.calOpen),
+    })), calMove, agenda ? null : calExpand));
+}
 
-  const sel = U.calDay;
+const eventRow = (x) => h('div', { class: 'row', onclick: () => eventSheet(x.ev) },
+  h('i', { class: 'ev-mark', style: `background:${x.ev.color}` }),
+  h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, x.ev.title),
+    h('div', { class: 'row-meta' }, h('span', {}, rangeText(x)), whoNames(x.ev.who) && h('span', { class: 'by' }, whoNames(x.ev.who))),
+    x.ev.desc && h('div', { class: 'row-meta' }, x.ev.desc)));
+
+function viewCalendario(root) {
+  if (S.ui.calView === 'agenda') return viewAgenda(root);
+  const sel = S.ui.calDay;
   const d = parseYmd(sel);
-  const isToday = sel === today;
+  const isToday = sel === ymd(new Date());
+  const events = eventsOn(sel);
   const order = Object.keys(SLOTS);
   const meals = S.data.menu.filter((x) => x.nombre && String(x.id).startsWith(sel + '_'))
     .sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot));
@@ -1335,12 +1522,17 @@ function viewCalendario(root) {
   root.append(h('div', { class: 'group-head', style: 'padding:6px 2px 0' },
     h('div', { class: 'group-title' }, fmtLong(d), isToday && h('span', { class: 'pill f-mensual' }, 'Hoy'))));
 
-  root.append(h('section', { class: 'card' }, head('🍽️', 'Comidas'),
-    meals.length ? meals.map((x) => h('div', { class: 'row', onclick: () => openMenuOn(sel) },
-      h('div', { class: 'meal-emoji' }, (SLOTS[x.slot] || {}).emoji || '🍽️'),
-      h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, x.nombre), h('div', { class: 'row-meta' }, (SLOTS[x.slot] || {}).label || ''))))
-      : h('div', { class: 'empty', style: 'padding:14px' }, 'Nada planificado.'),
-    h('div', { style: 'padding:4px 14px 14px' }, h('button', { class: 'btn ghost small', onclick: () => openMenuOn(sel) }, meals.length ? 'Ver o editar el menú de este día' : '＋ Planificar comidas'))));
+  root.append(events.length
+    ? h('section', { class: 'card' }, head('📅', 'Eventos', events.length), events.map(eventRow))
+    : h('div', { class: 'empty' }, 'Sin eventos programados'));
+
+  if (meals.length) {
+    root.append(h('section', { class: 'card' }, head('🍽️', 'Comidas'),
+      meals.map((x) => h('div', { class: 'row', onclick: () => openMenuOn(sel) },
+        h('div', { class: 'meal-emoji' }, (SLOTS[x.slot] || {}).emoji || '🍽️'),
+        h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, x.nombre), h('div', { class: 'row-meta' }, (SLOTS[x.slot] || {}).label || ''))))));
+  }
+  root.append(h('button', { class: 'btn ghost small', onclick: () => openMenuOn(sel) }, meals.length ? 'Ver o editar el menú de este día' : '🍽️ Planificar comidas'));
 
   if (due.length) {
     root.append(h('section', { class: 'card' }, head('✅', isToday ? 'Tareas pendientes hoy' : 'Tareas que vuelven a tocar', due.length),
@@ -1356,6 +1548,164 @@ function viewCalendario(root) {
   }
 }
 
+/* Reparte en columnas los eventos que se pisan. */
+function layoutColumns(items) {
+  let group = []; let ends = []; let groupEnd = 0;
+  const close = () => { group.forEach((x) => { x.cols = ends.length; }); group = []; ends = []; };
+  items.sort((a, b) => a.a - b.a || b.b - a.b).forEach((x) => {
+    if (x.a >= groupEnd) close();
+    let c = ends.findIndex((end) => end <= x.a);
+    if (c < 0) c = ends.length;
+    ends[c] = x.b; x.col = c; group.push(x);
+    groupEnd = Math.max(groupEnd, x.b);
+  });
+  close();
+  return items;
+}
+
+function viewAgenda(root) {
+  const mon = mondayOf(parseYmd(S.ui.calDay));
+  const days = Array.from({ length: 7 }, (_, i) => addDays(mon, i));
+  const today = ymd(new Date());
+  const block = (x, cls, style) => h('button', {
+    class: cls, style: `background:${x.ev.color};${style || ''}`,
+    'aria-label': `${x.ev.title}, ${rangeText(x)}`, onclick: () => eventSheet(x.ev),
+  }, x.ev.title);
+
+  const allDay = days.map((d) => eventsOn(ymd(d)).filter((x) => x.ev.allDay));
+  if (allDay.some((l) => l.length)) {
+    root.append(h('div', { class: 'agenda all-day' }, h('div', { class: 'tag' }, 'Día'),
+      allDay.map((l) => h('div', { class: 'ad-col' }, l.map((x) => block(x, 'ad-ev'))))));
+  }
+  const cols = days.map((d) => {
+    const d1 = addDays(d, 1);
+    const items = eventsOn(ymd(d)).filter((x) => !x.ev.allDay).map((x) => {
+      const a = x.s <= d ? 0 : x.s.getHours() * 60 + x.s.getMinutes();
+      const b = x.e >= d1 ? 1440 : x.e.getHours() * 60 + x.e.getMinutes();
+      return { x, a, b: Math.min(1440, Math.max(b, a + 30)) };
+    });
+    return h('div', { class: 'ag-col', 'data-day': ymd(d) },
+      layoutColumns(items).map((i) => block(i.x, 'ag-ev',
+        `top:${i.a / 60 * HOUR}px;height:${(i.b - i.a) / 60 * HOUR - 2}px;left:${i.col / i.cols * 100}%;width:${100 / i.cols}%`)),
+      ymd(d) === today && h('div', { class: 'now-line' }));
+  });
+  root.append(swipeable(h('div', { class: 'agenda hours' },
+    h('div', { class: 'ag-hours' }, Array.from({ length: 24 }, (_, i) => h('div', {}, `${pad(i)}:00`))),
+    cols), calMove));
+  paintNow(root);
+}
+function paintNow(root = document) {
+  const line = root.querySelector('.now-line');
+  if (!line) return;
+  const n = new Date();
+  line.style.top = `${(n.getHours() + n.getMinutes() / 60) * HOUR}px`;
+}
+function scrollToNow() {
+  requestAnimationFrame(() => $('.now-line')?.scrollIntoView({ block: 'center' }));
+}
+
+/* ---------- Crear o editar un evento ---------- */
+function dateCard(label, value, onChange) {
+  const text = h('b', {}, '');
+  const input = h('input', { type: 'date', value, 'aria-label': label });
+  const set = (v) => { input.value = v; text.textContent = fmtLong(parseYmd(v)) + ' de ' + v.slice(0, 4); };
+  input.addEventListener('change', () => { if (input.value) { set(input.value); onChange(input.value); } else set(value); });
+  input.addEventListener('click', () => { try { input.showPicker(); } catch { /* el navegador ya abre su selector */ } });
+  set(value);
+  return { el: h('div', { class: 'date-card' }, h('span', { class: 'tag' }, label), text, input), set, get: () => input.value };
+}
+
+function eventSheet(ev) {
+  const now = new Date();
+  const later = new Date(+now + 36e5);
+  // Sin evento: hoy (o el día elegido) con la hora actual.
+  const base = !ev && S.ui.calDay !== ymd(now) ? S.ui.calDay : ymd(now);
+  const offset = Math.round((parseYmd(ymd(later)) - parseYmd(ymd(now))) / 864e5);
+  const v = ev || { title: '', start: base, end: ymd(addDays(parseYmd(base), offset)), from: hm(now), to: hm(later), allDay: false, who: [myId()], color: EVENT_COLORS[0][0], desc: '', tz: localTz() };
+
+  openSheet(ev ? 'Editar evento' : 'Nuevo evento', (body, close) => {
+    const title = h('input', { type: 'text', value: v.title, placeholder: 'Título del evento', maxLength: 80, autocomplete: 'off' });
+    const quick = [['Hoy', 0], ['Mañana', 1], ['Próxima semana', 7]].map(([label, n]) =>
+      h('button', { type: 'button', class: 'chip', onclick: () => pickStart(ymd(addDays(new Date(), n))) }, label));
+    const paintQuick = () => quick.forEach((b, i) => {
+      const on = start.get() === ymd(addDays(new Date(), [0, 1, 7][i]));
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+    });
+    let prev = v.start;
+    const moved = (value) => { // al mover el inicio se conserva la duración
+      const len = Math.round((parseYmd(end.get()) - parseYmd(prev)) / 864e5);
+      end.set(ymd(addDays(parseYmd(value), Math.max(0, len))));
+      prev = value; paintQuick();
+    };
+    const start = dateCard('Inicio', v.start, moved);
+    const end = dateCard('Fin', v.end, () => {});
+    const pickStart = (value) => { start.set(value); moved(value); };
+
+    const from = h('input', { type: 'time', value: v.from || hm(now), 'aria-label': 'Hora de inicio' });
+    const to = h('input', { type: 'time', value: v.to || hm(later), 'aria-label': 'Hora de fin' });
+    const times = h('div', { class: 'field' }, h('label', {}, '🕒 Hora'), h('div', { class: 'row-inline' }, from, h('span', {}, '→'), to));
+    const allDay = h('input', { type: 'checkbox', checked: v.allDay });
+    allDay.addEventListener('change', () => { times.hidden = allDay.checked; });
+    times.hidden = v.allDay;
+
+    const who = new Set(v.who);
+    const people = members().length ? members() : [{ id: myId(), name: S.name }];
+    const whoChips = h('div', { class: 'chips wrap' }, people.map((m) => {
+      const b = h('button', { type: 'button', class: 'chip' + (who.has(m.id) ? ' on' : ''), 'aria-pressed': String(who.has(m.id)) }, m.name);
+      b.addEventListener('click', () => {
+        if (who.has(m.id)) who.delete(m.id); else who.add(m.id);
+        b.classList.toggle('on', who.has(m.id)); b.setAttribute('aria-pressed', who.has(m.id));
+      });
+      return b;
+    }));
+
+    const desc = h('textarea', { rows: 3, placeholder: 'Descripción (opcional)', maxLength: 500 });
+    desc.value = v.desc || '';
+    let color = v.color;
+    const swatches = h('div', { class: 'swatches', role: 'group', 'aria-label': 'Color' }, EVENT_COLORS.map(([c, name]) =>
+      h('button', { type: 'button', class: 'swatch' + (c === color ? ' on' : ''), style: `background:${c}`, 'aria-label': name, 'aria-pressed': String(c === color), onclick: (e) => {
+        color = c;
+        swatches.querySelectorAll('button').forEach((b) => { b.classList.toggle('on', b === e.currentTarget); b.setAttribute('aria-pressed', b === e.currentTarget); });
+      } })));
+    const zones = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : [];
+    const tz = h('select', { 'aria-label': 'Zona horaria' }, [...new Set([v.tz || localTz(), localTz(), ...zones])].map((z) => h('option', { value: z }, z)));
+    tz.value = v.tz || localTz();
+    const reveal = (el, label, open) => {
+      el.hidden = !open;
+      const b = h('button', { type: 'button', class: 'chip', 'aria-expanded': String(!!open), onclick: () => { el.hidden = !el.hidden; b.setAttribute('aria-expanded', !el.hidden); } }, label);
+      return b;
+    };
+    const tzChip = reveal(tz, `🌍 ${tzName(tz.value)}`, false);
+    tz.addEventListener('change', () => { tzChip.textContent = `🌍 ${tzName(tz.value)}`; });
+
+    const read = () => ({ title: title.value.trim(), start: start.get(), end: end.get(), allDay: allDay.checked, from: allDay.checked ? null : from.value, to: allDay.checked ? null : to.value, who: [...who], color, desc: desc.value.trim(), tz: tz.value });
+    const before = read();
+    const save = () => {
+      const data = read();
+      if (!data.title) { bad(title); return; }
+      if (!data.allDay && (!data.from || !data.to)) { toast('Indica la hora de inicio y de fin'); return; }
+      if (data.end + (data.to || '') < data.start + (data.from || '')) { toast('El fin no puede ser anterior al inicio'); return; }
+      if (!data.who.length) { toast('Asigna el evento a alguien'); return; }
+      if (!ev || data.who.some((id) => !ev.who.includes(id))) Object.assign(data, { assignedAt: Date.now(), assignedBy: myId() });
+      if (ev) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('eventos', ev.id, diff); } else S.store.add('eventos', data);
+      S.ui.calDay = data.start;
+      close();
+      refresh();
+    };
+    paintQuick();
+    body.append(
+      field('Título', title),
+      h('div', { class: 'field' }, h('label', {}, '📅 Fecha'), h('div', { class: 'chips wrap' }, quick)),
+      start.el, end.el, times,
+      h('label', { class: 'date-card check-card' }, h('span', {}, '☀️ Todo el día'), allDay),
+      h('div', { class: 'field' }, h('label', {}, '👥 Asignado a'), whoChips),
+      h('div', { class: 'chips wrap' }, reveal(desc, '≡ Descripción', v.desc), reveal(swatches, '🎨 Color', false), tzChip),
+      desc, swatches, tz,
+      h('button', { class: 'btn primary sticky-save', onclick: save }, ev ? 'Guardar cambios' : 'Crear evento'),
+      ev && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar este evento?')) { S.store.del('eventos', ev.id); close(); } } }, 'Borrar evento'));
+  }, undefined, { swipeDown: true, cancel: true });
+}
+
 /* ============================ AVISOS (Web Push) ============================ */
 const urlB64 = (s) => {
   const b = (s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
@@ -1365,18 +1715,55 @@ async function deviceId(endpoint) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
   return Array.from(new Uint8Array(buf)).slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-async function pushOn(hora) {
+/* Lee del servidor el registro de este móvil (null si no hay respuesta en 8 s). */
+function deviceDoc(id) {
+  return new Promise((resolve) => {
+    let stop;
+    const end = (v) => { clearTimeout(timer); setTimeout(() => stop?.(), 0); resolve(v); };
+    const timer = setTimeout(() => end(null), 8000);
+    stop = S.store.sub('dispositivos', (rows, meta) => { if (!meta?.fromCache) end(rows.find((r) => r.id === id) || null); });
+  });
+}
+/* Al abrir: rehace la suscripción si caducó o cambió la clave. */
+async function pushRefresh() {
+  const old = LS.get('hogar_devid');
+  if (!pushReady || LS.get('hogar_push') !== '1' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') { LS.del('hogar_push'); toast('Los avisos se han desactivado: revisa el permiso de notificaciones'); return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    const key = sub?.options?.applicationServerKey;
+    if (key && String(new Uint8Array(key)) !== String(urlB64(vapidPublicKey))) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
+    let id = await deviceId(sub.endpoint);
+    if ((await deviceDoc(id))?.caducada) { // el servicio de avisos la dio por muerta: pedir otra
+      S.store.del('dispositivos', id);
+      await sub.unsubscribe();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
+      id = await deviceId(sub.endpoint);
+    }
+    if (old && old !== id) S.store.del('dispositivos', old);
+    S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, caducada: false, tz: localTz() });
+    LS.set('hogar_devid', id);
+  } catch (e) { console.error(e); LS.del('hogar_push'); toast('Vuelve a activar los avisos en Ajustes'); }
+}
+/* Sin conexión el borrado no se confirma: no bloquear la salida más de 4 s. */
+const leavePush = () => (LS.get('hogar_push') === '1'
+  ? Promise.race([pushOff(), new Promise((r) => setTimeout(r, 4000))]) : null);
+async function pushOn() {
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') throw new Error('permiso');
   const reg = await navigator.serviceWorker.ready;
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
   const id = await deviceId(sub.endpoint);
-  S.store.set('dispositivos', id, {
-    sub: sub.toJSON(), nombre: S.name, hora, activo: true,
-    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Madrid', lastSent: null,
-  });
-  LS.set('hogar_push', '1'); LS.set('hogar_push_hora', String(hora)); LS.set('hogar_devid', id);
+  const saved = await Promise.race([
+    S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, caducada: false, tz: localTz(), desdeAt: Date.now() }),
+    new Promise((r) => setTimeout(() => r('pendiente'), 8000)),
+  ]);
+  if (saved === false) throw new Error('guardar');
+  LS.set('hogar_push', '1'); LS.set('hogar_devid', id);
+  return saved;
 }
 async function pushOff() {
   const id = LS.get('hogar_devid');
@@ -1385,54 +1772,157 @@ async function pushOff() {
     const sub = await reg.pushManager.getSubscription();
     if (sub) await sub.unsubscribe();
   } catch { /* nada */ }
-  if (id) S.store.del('dispositivos', id);
+  if (id) await S.store.del('dispositivos', id);
   LS.del('hogar_push'); LS.del('hogar_devid');
 }
 
-function notifSection() {
-  const box = h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
-    h('div', { class: 'field' }, h('label', {}, '🔔 Aviso diario de tareas sin hacer')));
-  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-  if (!supported) {
-    box.append(h('div', { class: 'tag' }, 'Este navegador no admite avisos. En iPhone: instala primero la app (Compartir → Añadir a pantalla de inicio, iOS 16.4 o superior) y ábrela desde su icono.'));
-    return box;
+/* ============================ NOTIFICACIONES ============================ */
+const myPrefs = () => notifPrefs(S.data.notif.find((n) => n.id === myId()), Number(LS.get('hogar_push_hora') || NaN) || undefined);
+const savePrefs = (p) => {
+  const data = { manana: p.manana, tarde: p.tarde, servicios: p.servicios, pronto: p.pronto, tipos: p.tipos };
+  S.store.set('notif', myId(), data);
+};
+function toggle(on, label, onChange, disabled) {
+  const b = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(!!on), 'aria-label': label, disabled }, h('i'));
+  b.addEventListener('click', async () => {
+    const next = b.getAttribute('aria-checked') !== 'true';
+    b.setAttribute('aria-checked', String(next));
+    if ((await onChange(next)) === false) b.setAttribute('aria-checked', String(!next));
+  });
+  return b;
+}
+
+function timeDialog(value, onOk) {
+  openSheet('Introducir hora', (body, close) => {
+    const [hh, mm] = value.split(':');
+    const part = (v, label, max) => {
+      const i = h('input', { type: 'text', inputMode: 'numeric', maxLength: 2, value: v, 'aria-label': label });
+      i.addEventListener('focus', () => i.select());
+      i.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+      return { i, el: h('div', { class: 'time-part' }, i, h('span', { class: 'tag' }, label)), get: () => (/^\d{1,2}$/.test(i.value) && Number(i.value) <= max ? pad(Number(i.value)) : null) };
+    };
+    const hour = part(hh, 'Hora', 23);
+    const min = part(mm, 'Minuto', 59);
+    const ok = () => {
+      const a = hour.get();
+      const b = min.get();
+      if (a == null) return bad(hour.i);
+      if (b == null) return bad(min.i);
+      close(); onOk(`${a}:${b}`);
+    };
+    const native = h('input', { type: 'time', value, class: 'hidden-time', tabIndex: -1, 'aria-hidden': 'true' });
+    native.addEventListener('change', () => { if (native.value) [hour.i.value, min.i.value] = native.value.split(':'); });
+    body.append(
+      h('div', { class: 'time-row' }, hour.el, h('b', {}, ':'), min.el),
+      h('div', { class: 'time-actions' },
+        h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Abrir reloj', onclick: () => { try { native.showPicker(); } catch { native.click(); } } }, '🕒'),
+        native,
+        h('button', { type: 'button', class: 'text-btn', onclick: () => close() }, 'Cancelar'),
+        h('button', { type: 'button', class: 'text-btn', onclick: ok }, 'ACEPTAR')));
+    setTimeout(() => hour.i.focus(), 60);
+  }, undefined, { center: true });
+}
+
+const REMINDERS = [
+  ['manana', '☀️', 'Resumen matutino', 'Tareas pendientes y eventos de hoy.'],
+  ['tarde', '🌙', 'Resumen vespertino', 'Tareas que siguen sin hacer.'],
+  ['servicios', '⚡', 'Recordatorios de servicios', 'El día que toca pagar un gasto fijo.'],
+  ['pronto', '🫙', 'Recordatorio de usar pronto', 'Un aviso los días en que conviene usar algún alimento del estante.'],
+];
+const TIPOS_AVISO = [
+  ['asignada', 'Tarea asignada', 'Cuando te asignan una tarea'],
+  ['completada', 'Tarea completada', 'Cuando se completa una tarea que creaste'],
+  ['hogar', 'Tarea del hogar completada', 'Cuando un miembro del hogar completa una tarea'],
+  ['comentarios', 'Comentarios de tarea', 'Cuando alguien comenta en tu tarea'],
+  ['notas', 'Nuevas notas', 'Cuando un miembro del hogar añade una nota'],
+  ['compras', 'Novedades de las listas de compras', 'Cuando alguien añade un artículo a una lista'],
+  ['eventos', 'Eventos asignados', 'Cuando alguien te asigna un evento'],
+];
+
+async function setPush(on) {
+  try {
+    if (on) { toast((await pushOn()) === 'pendiente' ? 'Sin confirmar: los avisos se activarán al recuperar la conexión' : '🔔 Avisos activados en este móvil'); }
+    else { await pushOff(); toast('Avisos desactivados en este móvil'); }
+    return true;
+  } catch (e) {
+    toast(e && e.message === 'permiso' ? 'Permiso denegado: actívalo en los ajustes del navegador'
+      : e && e.message === 'guardar' ? 'No se han activado: no se pudo guardar este móvil en la nube' : 'No se pudieron cambiar los avisos');
+    return false;
   }
+}
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function pushRow() {
   const on = LS.get('hogar_push') === '1';
-  const hourSel = h('select', {}, Array.from({ length: 17 }, (_, i) => i + 7).map((x) => h('option', { value: x }, `${pad(x)}:00`)));
-  hourSel.value = LS.get('hogar_push_hora') || '20';
-  const status = h('div', { class: 'tag' }, on
-    ? `✅ Activados en este móvil. Te avisaremos cada día a partir de las ${pad(Number(hourSel.value))}:00 si queda algo sin hacer.`
-    : (pushReady ? 'Desactivados en este móvil.' : 'Para recibir avisos hace falta la nube y la clave VAPID (paso 7 de la guía).'));
-  const toggle = h('button', { class: 'btn ' + (on ? 'ghost' : 'primary'), disabled: !pushReady && !on }, on ? 'Desactivar avisos en este móvil' : 'Activar avisos en este móvil');
-  toggle.addEventListener('click', async () => {
-    toggle.disabled = true;
-    try {
-      if (on) { await pushOff(); toast('Avisos desactivados'); }
-      else { await pushOn(Number(hourSel.value)); toast('🔔 Avisos activados'); }
-    } catch (e) {
-      toast(e && e.message === 'permiso' ? 'Permiso denegado: actívalo en los ajustes del navegador' : 'No se pudieron activar los avisos');
-      toggle.disabled = false;
-      return;
-    }
-    $('#sheet-root').lastElementChild?.querySelector('.sheet-head .icon-btn')?.click();
-    settingsSheet();
+  return h('div', { class: 'switch-row' },
+    h('div', { class: 'row-main' }, h('b', {}, 'Notificaciones push'), h('div', { class: 'tag' },
+      !pushSupported() ? 'Este navegador no admite avisos. En iPhone, instala la app en la pantalla de inicio.'
+        : !pushReady ? 'Hace falta la nube y la clave VAPID (ver la guía).' : 'Recibir notificaciones en este móvil')),
+    toggle(on, 'Notificaciones push', setPush, !pushSupported() || (!pushReady && !on)));
+}
+
+function typesSheet() {
+  openSheet('Ajustes de notificaciones', (body) => {
+    const p = myPrefs();
+    body.append(
+      TIPOS_AVISO.map(([k, title, desc]) => h('div', { class: 'switch-row' },
+        h('div', { class: 'row-main' }, h('b', {}, title), h('div', { class: 'tag' }, desc)),
+        toggle(p.tipos[k], title, (on) => { p.tipos[k] = on; savePrefs(p); }))),
+      h('hr', { class: 'sep' }),
+      pushRow());
+  }, undefined, { swipeDown: true });
+}
+
+function notifSheet() {
+  openSheet('Notificaciones', (body) => {
+    const p = myPrefs();
+    const test = h('button', { class: 'btn ghost small' }, 'Probar cómo se ve un aviso');
+    test.addEventListener('click', async () => {
+      try {
+        if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') { toast('Permiso denegado'); return; }
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification('🏡 Nuestro hogar', { body: 'Así se ve un aviso', icon: './icons/icon-192.png', tag: 'prueba' });
+      } catch { toast('No se pudo mostrar el aviso de prueba'); }
+    });
+    body.classList.add('notif');
+    body.append(
+      LS.get('hogar_push') !== '1' && h('div', { class: 'notif-card' }, pushRow()),
+      REMINDERS.map(([k, emoji, title, desc]) => {
+        const time = h('button', { type: 'button', class: 'time-btn', 'aria-label': `Hora de ${title}: ${p[k].hora}` }, p[k].hora);
+        time.addEventListener('click', () => timeDialog(p[k].hora, (v) => {
+          p[k].hora = v; time.textContent = v; time.setAttribute('aria-label', `Hora de ${title}: ${v}`); savePrefs(p);
+        }));
+        return h('section', { class: 'notif-card' },
+          h('div', { class: 'switch-row' }, h('span', { class: 'emoji' }, emoji),
+            h('div', { class: 'row-main' }, h('b', {}, title), h('div', { class: 'tag' }, desc)),
+            toggle(p[k].on, title, (on) => { p[k].on = on; savePrefs(p); })),
+          time);
+      }),
+      h('div', { class: 'notif-card types', onclick: typesSheet },
+        h('span', { class: 'emoji' }, '🎚️'),
+        h('div', { class: 'row-main' }, h('b', {}, 'Tipos de notificación'), h('div', { class: 'tag' }, 'Elige qué novedades de tu hogar recibes')),
+        h('span', {}, '›')),
+      test,
+      h('div', { class: 'tag' }, 'Los avisos pueden llegar unos minutos tarde: los envía un servicio gratuito.'));
   });
-  hourSel.addEventListener('change', () => {
-    LS.set('hogar_push_hora', hourSel.value);
-    const id = LS.get('hogar_devid');
-    if (on && id) { S.store.set('dispositivos', id, { hora: Number(hourSel.value), lastSent: null }); toast('Hora guardada'); }
-  });
-  const test = h('button', { class: 'btn ghost small' }, 'Probar cómo se ve un aviso');
-  test.addEventListener('click', async () => {
-    try {
-      if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') { toast('Permiso denegado'); return; }
-      const reg = await navigator.serviceWorker.ready;
-      await reg.showNotification('🏡 3 tareas sin hacer', { body: 'Fregar los platos, Sacar la basura y 1 más', icon: './icons/icon-192.png', tag: 'prueba' });
-    } catch { toast('No se pudo mostrar el aviso de prueba'); }
-  });
-  box.append(field('Hora del aviso', hourSel), status, toggle, test,
-    h('div', { class: 'tag' }, 'Para no recibir avisos de una tarea concreta, pulsa su campanita 🔔 en la lista de tareas.'));
-  return box;
+}
+
+/* ============================ NOTAS ============================ */
+function notesSheet() {
+  openSheet('📝 Notas del hogar', (body) => {
+    const input = h('textarea', { rows: 3, placeholder: 'Escribe una nota…', maxLength: 500 });
+    const listEl = h('div', { class: 'card' });
+    const paint = () => listEl.replaceChildren(...[...S.data.notas].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).map((n) => h('div', { class: 'row' },
+      h('div', { class: 'row-main', style: 'cursor:auto' }, h('div', { style: 'white-space:pre-wrap;overflow-wrap:anywhere' }, n.text), h('div', { class: 'row-meta' }, whoNames([n.by]))),
+      h('button', { class: 'icon-btn', 'aria-label': 'Borrar nota', onclick: () => { if (confirm('¿Borrar esta nota?')) S.store.del('notas', n.id); } }, '🗑️'))));
+    S.hooks.notas = paint;
+    paint();
+    body.append(input, h('button', { class: 'btn primary', onclick: () => {
+      const text = input.value.trim();
+      if (!text) return bad(input);
+      S.store.add('notas', { text });
+      input.value = '';
+    } }, 'Añadir nota'), listEl);
+  }, () => { delete S.hooks.notas; });
 }
 
 /* ============================ AJUSTES ============================ */
@@ -1453,46 +1943,61 @@ function settingsSheet() {
     const name = h('input', { type: 'text', value: S.name, maxLength: 20 });
     name.addEventListener('change', () => {
       const n = name.value.trim();
-      if (n) { S.name = n; LS.set('hogar_name', n); toast('Nombre guardado'); }
+      if (n) { S.name = n; LS.set('hogar_name', n); saveMember(); toast('Nombre guardado'); }
     });
     const cloud = S.store && S.store.mode === 'nube';
+    const section = (title) => h('h3', { class: 'set-head' }, title);
     body.append(
+      section('Tu cuenta'),
       field('Tu nombre (aparece en lo que marcas)', name),
       h('div', {},
         h('div', { class: 'kv' }, h('span', {}, 'Sincronización'), h('b', {}, cloud ? '☁️ En la nube' : '📱 Solo este móvil')),
         S.user && h('div', { class: 'kv' }, h('span', {}, 'Cuenta de Google'), h('b', { style: 'word-break:break-all;text-align:right' }, S.user.email)),
         h('div', { class: 'kv' }, h('span', {}, 'Código del hogar'), h('code', {}, S.code))),
       h('button', { class: 'btn primary', onclick: shareInvite }, '💌 Invitar a mi pareja (enviar enlace)'),
-      h('hr', { class: 'sep' }),
-      notifSection(),
-      h('hr', { class: 'sep' }),
+      section('Avisos'),
+      h('button', { class: 'btn ghost', onclick: notifSheet }, '🔔 Notificaciones'),
+      section('Casa'),
       h('button', { class: 'btn ghost', onclick: () => { close(); zonesSheet(); } }, '🏠 Zonas de la casa (tareas)'),
       h('button', { class: 'btn ghost', onclick: () => { close(); sectionsSheet(); } }, '🧊 Zonas del estante'),
+      section('Datos'),
+      h('button', { class: 'btn ghost', onclick: () => {
+        const { dispositivos, ...data } = S.data;
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        h('a', { href: url, download: `hogar-copia-${ymd(new Date())}.json` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      } }, '💾 Descargar copia de seguridad'),
       h('div', { class: 'tag' },
         'Instalar en el móvil: en iPhone (Safari) pulsa Compartir → «Añadir a pantalla de inicio». En Android (Chrome) menú ⋮ → «Instalar aplicación».'),
       S.user && h('button', { class: 'btn ghost', onclick: async () => {
         if (!confirm('¿Cerrar la sesión de Google en este móvil? Tus datos siguen en la nube; al volver a entrar con la misma cuenta lo verás todo.')) return;
-        try { await signOutUser(); } catch { /* nada */ }
+        try { await leavePush(); await signOutUser(); } catch { /* nada */ }
         location.reload();
       } }, '🚪 Cerrar sesión de Google'),
-      h('button', { class: 'btn danger', onclick: () => {
+      h('button', { class: 'btn danger', onclick: async () => {
         if (!confirm('¿Salir de este hogar en este móvil? Los datos siguen guardados en la nube; podrás volver a entrar con el enlace de invitación.')) return;
-        LS.del('hogar_code'); location.hash = ''; location.reload();
+        await leavePush(); LS.del('hogar_code'); location.hash = ''; location.reload();
       } }, 'Salir de este hogar'));
   });
 }
 
 /* ============================ ESTADO DE CONEXIÓN ============================ */
 function onStatus(s) {
-  if (s.col) ST.cols[s.col] = s;
-  if (s.state === 'error') ST.error = s.msg || 'error';
-  else if (s.state === 'ok') ST.error = null;
+  if (s.col && s.state === 'ok') ST.cols[s.col] = s;
+  if (s.write) ST.writeError = s.msg;
+  else { // cada colección recuerda su error: que otra responda bien no lo borra
+    if (s.state === 'error') ST.errors[s.col || '_'] = s.msg || 'error';
+    else if (s.state === 'ok') { delete ST.errors[s.col]; delete ST.errors._; }
+    ST.error = Object.values(ST.errors)[0] || null;
+  }
   paintStatus();
 }
 
 function friendlyError(msg) {
   const m = String(msg);
   if (/permission-denied/i.test(m)) return 'Firestore no deja guardar: revisa que has publicado las reglas (paso 2 de la guía) y que has entrado con una de las cuentas de Google permitidas en ellas.';
+  if (/not-found/i.test(m)) return 'Ese elemento ya se había borrado en el otro móvil.';
+  if (/quota|corrupt/i.test(m)) return 'El almacenamiento de este móvil está lleno o dañado.';
   if (/requires-login/i.test(m)) return 'Hay que volver a entrar con tu cuenta de Google (Ajustes → Cerrar sesión).';
   if (/operation-not-allowed|admin-restricted/i.test(m)) return 'Falta activar el acceso con Google en Firebase → Authentication (paso 3 de la guía).';
   if (/api-key|invalid-api|API key/i.test(m)) return 'La configuración de Firebase en config.js no es correcta.';
@@ -1512,6 +2017,13 @@ function paintStatus() {
   banner.replaceChildren();
 
   if (!S.store) { dot.className = 'sync'; return; }
+  if (ST.writeError) {
+    dot.className = 'sync bad'; dot.title = 'Un cambio no se ha guardado';
+    banner.className = 'banner bad'; banner.hidden = false;
+    banner.append(`Un cambio no se ha guardado. ${friendlyError(ST.writeError)} `,
+      h('button', { onclick: () => { ST.writeError = null; paintStatus(); } }, 'Entendido'));
+    return;
+  }
   if (S.store.mode === 'local') {
     if (cloudReady) {
       cls += ' bad'; title = 'Sin conexión con la nube';
@@ -1574,7 +2086,14 @@ function go(tab) {
 }
 window.addEventListener('popstate', (e) => {
   if (!S.ready) return;
+  const top = $('#sheet-root').lastElementChild;
+  if (top) { // «atrás» cierra la ventana abierta
+    top.querySelector('.sheet-head .icon-btn').click();
+    if ($('#sheet-root').children.length) history.pushState({ tab: S.tab, sheet: true }, '');
+    return;
+  }
   const t = e.state && e.state.tab;
+  if (t === S.tab) { history.back(); return; } // entrada sobrante de una ventana ya cerrada
   setTab(TABS[t] ? t : 'inicio');
 });
 
@@ -1589,6 +2108,14 @@ function paintActions() {
     if (text) el.append(h('span', {}, text));
     return el;
   };
+  if (S.tab === 'calendario') {
+    const view = (id, label, ic) => h('button', {
+      class: S.ui.calView === id ? 'on' : '', 'aria-label': label, 'aria-pressed': String(S.ui.calView === id),
+      onclick: () => { S.ui.calView = id; LS.set('hogar_calview', id); refresh(); if (id === 'agenda') scrollToNow(); },
+    }, icon(ic));
+    box.append(h('div', { class: 'view-switch' }, view('mes', 'Vista calendario', 'calendario'), view('agenda', 'Vista agenda', 'agenda')),
+      btn('plus', 'Añadir evento', () => eventSheet(null)));
+  }
   if (S.tab === 'tareas') box.append(btn('plus', 'Añadir tarea', () => taskSheet(null)));
   if (S.tab === 'recetas') box.append(btn('plus', 'Nueva receta', () => recetaForm(null)));
   if (S.tab === 'estante') box.append(btn('plus', 'Añadir a mano', () => itemSheet(null, {})), btn('camera', 'Escanear código de barras', scanSheet, 'Escanear'));
@@ -1600,14 +2127,16 @@ function renderChrome() {
   sub.replaceChildren();
   const home = S.tab === 'inicio';
   const now = new Date();
-  $('#title').textContent = home ? cap(now.toLocaleDateString('es-ES', { weekday: 'long' })) : TABS[S.tab].title;
+  $('#title').textContent = home ? cap(now.toLocaleDateString('es-ES', { weekday: 'long' }))
+    : S.tab === 'calendario' ? parseYmd(S.ui.calDay).toLocaleDateString('es-ES', { month: 'long' }) : TABS[S.tab].title;
   const subEl = $('#subtitle');
   subEl.hidden = !home;
   if (home) subEl.textContent = now.toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });
   $('#btnBack').hidden = !isSection(S.tab);
   document.body.dataset.tab = S.tab;
   const active = isSection(S.tab) ? 'inicio' : S.tab;
-  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === active));
+  document.querySelectorAll('#tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === active); b.setAttribute('aria-current', b.dataset.tab === active ? 'page' : 'false'); });
+  document.title = `${TABS[S.tab].title} · Nuestro hogar`;
   TABS[S.tab].chrome(sub);
   sub.hidden = !sub.children.length;
   paintActions();
@@ -1617,18 +2146,28 @@ function renderView() {
   if (!S.ready) return;
   const next = h('div', { class: 'view' });
   TABS[S.tab].view(next);
+  const sel = 'button, [tabindex]';
+  const at = [...$('#view').querySelectorAll(sel)].indexOf(document.activeElement);
   $('#view').replaceChildren(next);
+  if (at >= 0) $('#view').querySelectorAll(sel)[at]?.focus({ preventScroll: true });
 }
 
 let rafId = 0;
 function scheduleRender() {
   if (rafId) return;
-  rafId = requestAnimationFrame(() => { rafId = 0; renderView(); });
+  rafId = requestAnimationFrame(() => { rafId = 0; if (S.tab === 'calendario') renderChrome(); renderView(); });
 }
 
 function maybeSeed() {
   if (!S.srv.ajustes) return;
   const main = S.data.ajustes.find((a) => a.id === 'main');
+  if (LS.get('hogar_join')) {
+    if (!S.srv.zonas) return;
+    LS.del('hogar_join');
+    if (!main && !S.data.zonas.length && !confirm('No hay ningún hogar con datos para este código. ¿Crear uno nuevo con él?\nCancelar: volver a escribirlo.')) {
+      LS.del('hogar_code'); location.reload(); return;
+    }
+  }
   if (S.srv.zonas && !S.seeding.zonas && !(main && main.seeded) && !S.data.zonas.length) {
     S.seeding.zonas = true;
     DEFAULT_ZONES.forEach((z) => S.store.set('zonas', z.id, { name: z.name, emoji: z.emoji, order: z.order }));
@@ -1650,9 +2189,12 @@ function tick() {
   S.today = k;
   if (S.ui.followToday) S.ui.date = k;
   if (S.ui.month === prev.slice(0, 7)) S.ui.month = monthKey(now);
-  if (S.ui.calDay === prev) { S.ui.calDay = k; S.ui.calMonth = monthKey(now); }
+  if (S.ui.calDay === prev) S.ui.calDay = k;
   refresh();
 }
+
+/* Cada persona se apunta a sí misma para poder asignarle eventos. */
+const saveMember = () => S.store.set('miembros', myId(), { name: S.name });
 
 async function start() {
   document.body.classList.remove('onboarding');
@@ -1662,6 +2204,8 @@ async function start() {
   try { history.replaceState({ tab: 'inicio' }, ''); } catch { /* nada */ }
 
   S.store = await openStore(S.code, onStatus);
+  const add = S.store.add;
+  S.store.add = (col, data) => add(col, { by: myId(), ...data });
   S.ready = true;
   paintStatus();
   refresh();
@@ -1675,7 +2219,9 @@ async function start() {
     scheduleRender();
   }));
 
-  setInterval(tick, 30000);
+  pushRefresh();
+  setInterval(() => { tick(); paintNow(); }, 30000);
+  saveMember();
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
   window.addEventListener('focus', tick);
 }
@@ -1724,13 +2270,14 @@ function onboarding(inviteCode) {
   const codeBox = h('div', { hidden: true }, codeIn);
   const joinBtn = h('button', { class: 'btn primary', hidden: true, id: 'joinBtn', onclick: () => finish(codeIn.value) }, 'Unirme');
 
-  const finish = (code) => {
+  const finish = (code, isNew) => {
     const n = name.value.trim();
-    if (!n) { name.classList.add('err'); name.focus(); return; }
+    if (!n) { bad(name); return; }
     const c = String(code || '').trim().toLowerCase();
-    if (!/^[a-z0-9]{12,40}$/.test(c)) { codeIn.classList.add('err'); codeBox.hidden = false; joinBtn.hidden = false; toast('El código debe tener 12 o más letras/números'); return; }
+    if (!/^[a-z0-9]{12,40}$/.test(c)) { bad(codeIn); codeBox.hidden = false; joinBtn.hidden = false; toast('El código debe tener 12 o más letras/números'); return; }
     S.name = n; S.code = c;
     LS.set('hogar_name', n); LS.set('hogar_code', c);
+    if (!isNew) LS.set('hogar_join', '1');
     start();
   };
 
@@ -1743,7 +2290,7 @@ function onboarding(inviteCode) {
       inviteCode
         ? h('button', { class: 'btn primary', onclick: () => finish(inviteCode) }, 'Entrar al hogar')
         : [
-          h('button', { class: 'btn primary', onclick: () => finish(randomCode()) }, 'Crear nuestro hogar'),
+          h('button', { class: 'btn primary', onclick: () => finish(randomCode(), true) }, 'Crear nuestro hogar'),
           h('button', { class: 'btn ghost', onclick: () => { codeBox.hidden = !codeBox.hidden; joinBtn.hidden = codeBox.hidden; if (!codeBox.hidden) codeIn.focus(); } }, 'Ya tengo un código / enlace'),
           codeBox, joinBtn,
         ])));

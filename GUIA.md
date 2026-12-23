@@ -76,10 +76,13 @@ Cosas a tener en cuenta:
 
 ---
 
+## Notificaciones
+Ajustes → **Notificaciones**: activa *Notificaciones push* en cada móvil, elige los recordatorios y su hora, y en *Tipos de notificación* qué novedades recibir. GitHub las envía revisando cada 5 minutos, con posibles retrasos. Cada persona debe abrir la app después de actualizar.
+
 ## Cómo funciona
 - **Inicio**: una sola pantalla con un botón de color por cada función, y cada botón muestra su contador sin entrar: tareas pendientes, listas de compra activas, comidas planificadas (desde hoy), recetas, productos del estante y dinero gastado en total hasta hoy. El «+» de cada botón añade algo directamente. Dentro de cada función, la flecha ‹ de arriba (o el botón atrás del móvil) vuelve al inicio.
 - **Barra inferior**: solo tres botones: **Inicio**, **Calendario** y **Ajustes**.
-- **Calendario**: vista del mes con puntos de colores (comidas, tareas que vuelven a tocar, gastos). Al tocar un día ves lo de ese día y puedes saltar a su menú.
+- **Calendario**: dos vistas. *Calendario*: semana deslizable; desliza hacia abajo para ver el mes. *Agenda*: la semana por horas. Con **+** creas eventos (fecha, hora, personas, color, descripción y zona horaria). Cada persona aparece para asignarle eventos cuando ha abierto la app al menos una vez.
 - **Tareas**: por zona de la casa (editables) y con frecuencia diaria, semanal, quincenal, mensual, anual o puntual. Para cada tarea eliges cuándo vuelve a tocar:
   - *Siempre el mismo día*: diaria cada día, semanal cada lunes, quincenal los días 1 y 16, mensual el día 1, anual el 1 de enero.
   - *Desde que la hago*: la cuenta empieza al marcarla (si la haces un martes, la semanal vuelve a tocar el martes siguiente).

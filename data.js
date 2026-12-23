@@ -101,9 +101,9 @@ async function cloudStore(code, onStatus) {
 
   const colRef = (col) => fs.collection(db, 'hogares', code, col);
   const docRef = (col, id) => fs.doc(db, 'hogares', code, col, id);
-  const fail = (e) => {
+  const fail = (e, write = true, col) => {
     console.error(e);
-    onStatus({ state: 'error', msg: String((e && (e.code || e.message)) || e) });
+    onStatus({ write, col: write ? undefined : col, state: 'error', msg: String((e && (e.code || e.message)) || e) });
   };
 
   return {
@@ -117,19 +117,28 @@ async function cloudStore(code, onStatus) {
           cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })), meta);
           onStatus({ col, state: 'ok', pending: meta.pending, cache: meta.fromCache });
         },
-        (err) => fail(err)
+        (err) => fail(err, false, col)
       );
     },
     set(col, id, data) {
-      return fs.setDoc(docRef(col, id), clean(data), { merge: true }).catch(fail);
+      return fs.setDoc(docRef(col, id), clean(data), { merge: true }).then(() => true, (e) => { fail(e); return false; });
+    },
+    update(col, id, data) {
+      return fs.updateDoc(docRef(col, id), clean(data)).catch((e) => fail(e));
+    },
+    push(col, id, key, value, extra) { // añade a una lista sin pisar lo que añada el otro móvil
+      return fs.updateDoc(docRef(col, id), { ...clean(extra), [key]: fs.arrayUnion(clean(value)) }).catch((e) => fail(e));
+    },
+    inc(col, id, key, n) {
+      return fs.updateDoc(docRef(col, id), { [key]: fs.increment(n) }).catch((e) => fail(e));
     },
     add(col, data) {
       const ref = fs.doc(colRef(col));
-      fs.setDoc(ref, clean({ ...data, createdAt: Date.now() })).catch(fail);
+      fs.setDoc(ref, clean({ ...data, createdAt: Date.now() })).catch((e) => fail(e));
       return ref.id;
     },
     del(col, id) {
-      return fs.deleteDoc(docRef(col, id)).catch(fail);
+      return fs.deleteDoc(docRef(col, id)).catch((e) => fail(e));
     },
   };
 }
@@ -141,14 +150,24 @@ function localStore(onStatus) {
   const read = (col) => {
     try { return JSON.parse(localStorage.getItem(KEY + col)) || {}; } catch { return {}; }
   };
-  const write = (col, obj) => {
-    try { localStorage.setItem(KEY + col, JSON.stringify(obj)); } catch (e) { console.error(e); }
-  };
   const rows = (col) => Object.entries(read(col)).map(([id, v]) => ({ id, ...v }));
   const emit = (col) => (subs[col] || []).forEach((cb) => cb(rows(col), { fromCache: false, pending: false }));
   const bc = 'BroadcastChannel' in globalThis ? new BroadcastChannel('hogar-local') : null;
   if (bc) bc.onmessage = (e) => emit(e.data);
   const changed = (col) => { emit(col); if (bc) bc.postMessage(col); };
+  // Si no se puede leer o escribir, avisa y no sobrescribe.
+  const mutate = (col, fn) => {
+    try {
+      const all = JSON.parse(localStorage.getItem(KEY + col)) || {};
+      fn(all);
+      localStorage.setItem(KEY + col, JSON.stringify(all));
+      changed(col);
+    } catch (e) {
+      console.error(e);
+      onStatus({ write: true, state: 'error', msg: e.name === 'SyntaxError' ? 'corrupt' : String(e.name) });
+    }
+    return Promise.resolve();
+  };
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
   return {
@@ -162,26 +181,24 @@ function localStore(onStatus) {
       return () => { subs[col] = subs[col].filter((f) => f !== cb); };
     },
     set(col, id, data) {
-      const all = read(col);
-      all[id] = { ...(all[id] || {}), ...clean(data) };
-      write(col, all);
-      changed(col);
-      return Promise.resolve();
+      return mutate(col, (all) => { all[id] = { ...(all[id] || {}), ...clean(data) }; });
+    },
+    update(col, id, data) {
+      return mutate(col, (all) => { if (all[id]) Object.assign(all[id], clean(data)); });
+    },
+    push(col, id, key, value, extra) {
+      return mutate(col, (all) => { if (all[id]) Object.assign(all[id], clean(extra), { [key]: [...(all[id][key] || []), clean(value)] }); });
+    },
+    inc(col, id, key, n) {
+      return mutate(col, (all) => { if (all[id]) all[id][key] = (all[id][key] || 0) + n; });
     },
     add(col, data) {
       const id = uid();
-      const all = read(col);
-      all[id] = clean({ ...data, createdAt: Date.now() });
-      write(col, all);
-      changed(col);
+      mutate(col, (all) => { all[id] = clean({ ...data, createdAt: Date.now() }); });
       return id;
     },
     del(col, id) {
-      const all = read(col);
-      delete all[id];
-      write(col, all);
-      changed(col);
-      return Promise.resolve();
+      return mutate(col, (all) => { delete all[id]; });
     },
   };
 }
