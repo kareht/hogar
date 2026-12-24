@@ -267,3 +267,48 @@ export function everyLabel(freq, n = 1) {
 }
 export const scheduleLabel = (t) => everyLabel(t.freq, t.cada || 1) +
   (t.freq === 'semanal' && t.modo !== 'desde' && t.dias?.length ? ` · ${[...t.dias].sort().map((i) => DAY_SHORT[i]).join(', ')}` : '');
+
+/* ---------- Despensa ---------- */
+export const UNIDADES = ['uds', 'paq', 'g', 'kg', 'ml', 'l', 'oz', 'lb'];
+
+export function parseProducto(texto) {
+  const t = String(texto || '').trim().replace(/\s+/g, ' ');
+  const m = t.match(/^(\d+(?:[.,]\d+)?)\s*(?:(kg|gr|g|ml|lb|l|oz|unidades|unidad|uds|ud|paquetes|paquete|paq)\b\.?)?\s+(?:de )?(.+)$/i);
+  if (!m || !(Number(m[1].replace(',', '.')) > 0)) return { nombre: t, cantidad: 1, unidad: 'uds' };
+  const u = (m[2] || 'uds').toLowerCase();
+  const unidad = u.startsWith('paq') ? 'paq' : u === 'gr' ? 'g' : u.startsWith('ud') || u.startsWith('unidad') ? 'uds' : u;
+  return { nombre: m[3], cantidad: Number(m[1].replace(',', '.')), unidad };
+}
+
+// Categoría a partir de las etiquetas de Open Food Facts. El orden importa (p. ej. un zumo es bebida, no fruta).
+const REGLAS_CAT = [
+  ['mascotas', /pet-food|cat-food|dog-food/], ['congelados', /frozen/], ['conservas', /canned/], ['pasta', /pastas|noodles/],
+  ['especias', /spices|condiments-and-spices/], ['snacks', /snacks|chocolates|biscuits|candies|crisps/], ['pescado', /fish|seafood/],
+  ['carne', /meat|poultr|sausage|hams/], ['lácteos', /dair|milks|yogurts|cheeses/], ['panadería', /bread|bakery|pastries/],
+  ['bebida', /beverage|drink|juice|waters|sodas|wines|beers/], ['fruta', /fruits/], ['verdura', /vegetables/],
+];
+export function categoriaDe(tags) {
+  const t = (tags || []).join(' ').replace(/plant-based-foods-and-beverages/g, '');
+  return REGLAS_CAT.find(([, r]) => r.test(t))?.[0] || 'otros';
+}
+
+// Fecha de caducidad en el texto leído de una etiqueta; si hay varias (envasado y caducidad), la más tardía.
+const MESES_ET = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MONTHS_ET = { jan: 1, apr: 4, aug: 8, dec: 12 };
+export function parseFecha(texto, hoy = new Date()) {
+  const t = String(texto || '').toLowerCase();
+  const found = [];
+  const add = (y, m, d) => {
+    const year = y < 100 ? 2000 + y : y;
+    const day = d ?? new Date(year, m, 0).getDate();
+    const f = new Date(year, m - 1, day);
+    if (f.getMonth() !== m - 1 || f.getDate() !== day) return;
+    if (Math.abs(year - hoy.getFullYear()) <= 10 && f >= addDays(hoy, -365)) found.push(ymd(f));
+  };
+  let resto = t.replace(/\b(20\d\d)-(\d\d)-(\d\d)\b/g, (_, y, m, d) => { add(+y, +m, +d); return ' '; });
+  resto = resto.replace(/\b(\d{1,2})\s*[/.\- ]\s*(\d{1,2})\s*[/.\- ]\s*(20\d\d|\d\d)\b/g, (_, d, m, y) => { add(+y, +m, +d); return ' '; });
+  resto = resto.replace(/\b(?:(\d{1,2})[\s/.\-]*)?(ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic|jan|apr|aug|dec)[a-z]*[\s/.\-]*(20\d\d|\d\d)\b/g,
+    (_, d, mes, y) => { add(+y, MONTHS_ET[mes] || MESES_ET.indexOf(mes) + 1, d ? +d : undefined); return ' '; });
+  resto.replace(/\b(0?[1-9]|1[0-2])\s*[/.\-]\s*(20\d\d)\b/g, (_, m, y) => { add(+y, +m); return ' '; });
+  return found.sort().pop() || null;
+}

@@ -1,5 +1,5 @@
 // Service worker: la app abre al instante, funciona sin conexión y recibe los avisos diarios.
-const VERSION = 'hogar-v9';
+const VERSION = 'hogar-v10';
 const LIBS = 'hogar-libs'; // sobrevive a las actualizaciones de la app
 const FIREBASE = ['app', 'auth', 'firestore'].map((m) => `https://www.gstatic.com/firebasejs/12.11.0/firebase-${m}.js`);
 const SHELL = [

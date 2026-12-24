@@ -3,14 +3,14 @@ import { vapidPublicKey } from './config.js';
 import {
   pad, ymd, monthKey, parseYmd, addDays, mondayOf, startOfDay,
   periodKey, isDone, returnDate, nextDue, addMonths, zonedDate, notifPrefs, changes,
-  scheduled, isPending, occursOn, findOccurrence, dueAfter, everyLabel, scheduleLabel
-} from './logic.js';
+  scheduled, isPending, occursOn, findOccurrence, dueAfter, everyLabel, scheduleLabel, UNIDADES, parseProducto, categoriaDe, parseFecha } from './logic.js';
 
 /* =====================================================================
    Nuestro hogar — tareas, compras, menú, recetas, estante y gastos
    ===================================================================== */
 
 const COLS = ['tareas', 'zonas', 'compras', 'menu', 'gastos', 'ajustes', 'recetas', 'secciones', 'estante', 'productos', 'eventos', 'miembros', 'notas', 'notif'];
+const TESSERACT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js';
 const ZXING = 'https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm';
 const pushReady = cloudReady && !!vapidPublicKey && !/^PEGA/i.test(vapidPublicKey);
 
@@ -102,6 +102,11 @@ const I = {
   compras: svg('<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>'),
   menu: svg('<path d="M18 8h1a4 4 0 0 1 0 8h-1"/><path d="M2 8h16v9a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V8z"/><path d="M6 1v3M10 1v3M14 1v3"/>'),
   recetas: svg('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
+  despensa: svg('<path d="M7 3h10v3H7z"/><path d="M6 8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z"/>'),
+  buscar: svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>'),
+  teclado: svg('<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>'),
+  barras: svg('<path d="M4 5v14M8 5v14M11 5v14M15 5v14M17 5v14M20 5v14"/>'),
+  ban: svg('<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>'),
   estante: svg('<path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/>'),
   gastos: svg('<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><path d="M1 10h22"/>'),
   agenda: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>'),
@@ -141,7 +146,7 @@ const DEFAULT_ZONES = [
 const DEFAULT_SECTIONS = [
   { id: 'nevera', name: 'Nevera', emoji: '🧊', order: 1 },
   { id: 'congelador', name: 'Congelador', emoji: '❄️', order: 2 },
-  { id: 'estante', name: 'Estante', emoji: '🥫', order: 3 },
+  { id: 'estante', name: 'Armario', emoji: '🥫', order: 3 },
 ];
 
 const DAYS_SHORT = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
@@ -711,7 +716,7 @@ const zonesSheet = (focusAdd) => manageSheet({
   countText: (n) => `Sus ${n} tareas pasarán a «Sin zona».`,
 });
 const sectionsSheet = (focusAdd) => manageSheet({
-  title: 'Zonas del estante', col: 'secciones', defEmoji: '📦', placeholder: 'Nueva zona (Despensa, Bodega…)', focusAdd,
+  title: 'Zonas de la despensa', col: 'secciones', defEmoji: '📦', placeholder: 'Nueva zona (Trastero, Bodega…)', focusAdd,
   countOf: (id) => S.data.estante.filter((x) => x.seccion === id).length,
   countText: (n) => `Sus ${n} productos pasarán a «Sin zona».`,
 });
@@ -1110,55 +1115,337 @@ function recetaPicker(slot, onPick) {
   });
 }
 
-/* ============================ ESTANTE ============================ */
+/* ============================ DESPENSA ============================ */
+const CATEGORIAS = [['sobras', '🍲'], ['fruta', '🍎'], ['verdura', '🥦'], ['lácteos', '🥛'], ['carne', '🥩'], ['pescado', '🐟'], ['panadería', '🥖'],
+  ['congelados', '🧊'], ['conservas', '🥫'], ['pasta', '🍝'], ['snacks', '🍪'], ['bebida', '🥤'], ['especias', '🌶️'], ['mascotas', '🐾'], ['otros', '📦']];
+const catLabel = (c) => { const x = CATEGORIAS.find(([id]) => id === c); return x ? `${x[1]} ${cap(c)}` : 'Categoría'; };
+const DRAFT = 'hogar_despensa_borrador';
+const getDraft = () => { try { const d = JSON.parse(LS.get(DRAFT)); return Array.isArray(d) ? d.filter((p) => p && typeof p === 'object') : []; } catch { return []; } };
+const setDraft = (d) => (d.length ? LS.set(DRAFT, JSON.stringify(d)) : LS.del(DRAFT));
+const unitStep = (u) => (u === 'g' || u === 'ml' ? 100 : 1);
+const round3 = (n) => Math.round(n * 1000) / 1000;
+const qtyText = (p) => `${String(p.cantidad ?? 1).replace('.', ',')} ${p.unidad || 'uds'}`;
+
+function newProduct(p = {}) {
+  const secs = byOrder(S.data.secciones);
+  const has = (id) => secs.some((s) => s.id === id);
+  return {
+    nombre: '', categoria: '', caduca: '', precio: null, cantidad: 1, unidad: 'uds', codigo: '', ...p,
+    seccion: [p.seccion, S.ui.lastSec, 'estante', secs[0]?.id].find((x) => x && has(x)) || '',
+  };
+}
+
+function dSheet(title, build, onClose) {
+  return openSheet(title, (body, close) => { body.closest('.sheet').classList.add('desp-sheet'); build(body, close); }, () => { if (onClose) onClose(); scheduleRender(); }, { swipeDown: true }); // el aviso «Seguir revisando» depende del borrador
+}
+
+function optionSheet(title, options, value, onPick) {
+  dSheet(title, (body, close) => body.append(h('div', { class: 'chips wrap opt-list' }, options.map(([v, label]) =>
+    h('button', { type: 'button', class: 'chip' + (v === value ? ' on' : ''), 'aria-pressed': String(v === value), onclick: () => { close(); onPick(v); } }, label)))));
+}
+
+function dateSheet(value, onPick) {
+  dSheet('Usar antes del', (body, close) => {
+    const now = new Date();
+    const pick = (v) => { close(); onPick(v); };
+    const mp = monthPicker(value || ymd(now), pick);
+    body.append(
+      h('div', { class: 'chips wrap' }, [['Hoy', now], ['Mañana', addDays(now, 1)], ['En 3 días', addDays(now, 3)], ['En una semana', addDays(now, 7)], ['En un mes', addMonths(now, 1)]]
+        .map(([label, d]) => h('button', { type: 'button', class: 'chip' + (ymd(d) === value ? ' on' : ''), onclick: () => pick(ymd(d)) }, label))),
+      h('button', { type: 'button', class: 'pick-row', onclick: () => mp.toggle() }, icon('calendario'), h('span', {}, 'Elegir una fecha')),
+      mp.el,
+      h('button', { type: 'button', class: 'pick-row', onclick: () => pick('') }, icon('ban'), h('span', {}, 'Sin fecha')));
+  });
+}
+
+function priceSheet(p, onPick) {
+  dSheet(`Precio por ${p.nombre || 'producto'}`, (body, close) => {
+    const input = h('input', { type: 'text', inputMode: 'decimal', placeholder: '0,00', value: p.precio == null ? '' : String(p.precio).replace('.', ','), maxLength: 10, autocomplete: 'off' });
+    const save = () => {
+      const raw = input.value.trim();
+      const n = parseNum(raw);
+      if (raw && !(n >= 0)) { bad(input); return; }
+      close(); onPick(raw ? Math.round(n * 100) / 100 : null);
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+    body.append(input, h('button', { class: 'btn primary', onclick: save }, 'Guardar'));
+    setTimeout(() => input.focus(), 60);
+  });
+}
+
+async function readLabelDate(file) {
+  const { default: T } = await import(TESSERACT);
+  const worker = await T.createWorker('eng');
+  try {
+    const { data } = await worker.recognize(await compressImage(file, 1600));
+    return parseFecha(data.text);
+  } finally { await worker.terminate(); }
+}
+
+/* Tarjeta de un producto: la usan «Revisar y guardar» y la edición. Modifica `p` en el sitio. */
+function productCard(p, onChange, onRemove) {
+  const card = h('div', { class: 'prod-card' });
+  const name = h('input', { type: 'text', value: p.nombre, placeholder: 'Nombre del producto', maxLength: 80, autocomplete: 'off' });
+  name.addEventListener('input', () => { p.nombre = name.value; onChange(); });
+  const set = (k, v) => { p[k] = v; onChange(); paint(); };
+  const paint = () => {
+    const sec = S.data.secciones.find((s) => s.id === p.seccion);
+    const chip = (label, filled, fn, aria) => h('button', { type: 'button', class: 'chip' + (filled ? ' filled' : ''), 'aria-label': aria, onclick: fn }, label);
+    const photo = h('input', { type: 'file', accept: 'image/*', hidden: true });
+    photo.setAttribute('capture', 'environment');
+    const scanBtn = h('button', { type: 'button', class: 'btn ghost small', onclick: () => photo.click() }, icon('camera'), h('span', {}, 'Leer fecha de la etiqueta'));
+    photo.addEventListener('change', async () => {
+      if (!photo.files[0]) return;
+      scanBtn.disabled = true; scanBtn.lastChild.textContent = 'Leyendo…';
+      try {
+        const f = await readLabelDate(photo.files[0]);
+        if (f) { set('caduca', f); toast(`Fecha leída: ${fmtLong(parseYmd(f))}. Compruébala.`); return; }
+        toast('No encuentro una fecha. Acerca más la etiqueta o ponla a mano.');
+      } catch { toast('No se pudo leer la foto (hace falta conexión la primera vez)'); }
+      paint();
+    });
+    const qty = h('input', { type: 'number', class: 'qty', min: 0, step: 'any', inputMode: 'decimal', value: p.cantidad, 'aria-label': 'Cantidad' });
+    qty.addEventListener('change', () => { const n = Number(qty.value); set('cantidad', n > 0 ? round3(n) : 1); });
+    const move = (dir) => set('cantidad', Math.max(round3(p.cantidad + dir * unitStep(p.unidad)), Math.min(p.cantidad, 1)));
+    card.replaceChildren();
+    card.append(
+      h('div', { class: 'prod-head' }, h('span', { class: 'jar mini-jar', 'aria-hidden': 'true' }), name,
+        onRemove && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Descartar ${p.nombre}`, onclick: onRemove }, '✕')),
+      p.codigo && h('div', { class: 'tag' }, `Código ${p.codigo}`),
+      h('div', { class: 'chips wrap' },
+        chip(catLabel(p.categoria), p.categoria, () => optionSheet('Categoría', CATEGORIAS.map(([c]) => [c, catLabel(c)]), p.categoria, (v) => set('categoria', v)), 'Categoría'),
+        chip(sec ? `${sec.emoji} ${sec.name}` : 'Zona', sec, () => optionSheet('Guardar en', byOrder(S.data.secciones).map((s) => [s.id, `${s.emoji} ${s.name}`]), p.seccion, (v) => set('seccion', v)), 'Dónde se guarda'),
+        chip(p.caduca ? `📅 ${dayMonth(p.caduca)}` : 'Añadir fecha', p.caduca, () => dateSheet(p.caduca, (v) => set('caduca', v)), 'Fecha de caducidad'),
+        chip(p.precio != null ? eur(p.precio) : 'Precio', p.precio != null, () => priceSheet(p, (v) => set('precio', v)), 'Precio')),
+      photo, scanBtn,
+      h('div', { class: 'prod-qty' },
+        h('div', { class: 'stepper' },
+          h('button', { type: 'button', 'aria-label': 'Menos', onclick: () => move(-1) }, '−'), qty,
+          h('button', { type: 'button', 'aria-label': 'Más', onclick: () => move(1) }, '+')),
+        h('button', { type: 'button', class: 'chip unit', 'aria-label': `Unidad de medida: ${p.unidad}`, onclick: () => optionSheet('Se cuenta en', UNIDADES.map((u) => [u, u]), p.unidad, (v) => set('unidad', v)) }, p.unidad)));
+  };
+  paint();
+  return { el: card, name };
+}
+
+const productData = (p) => ({
+  nombre: String(p.nombre || '').trim(), categoria: p.categoria || null, seccion: p.seccion, caduca: p.caduca || null,
+  precio: p.precio ?? null, cantidad: p.cantidad, unidad: p.unidad || 'uds', codigo: String(p.codigo || '').replace(/[^A-Za-z0-9_-]/g, '') || null,
+});
+const rememberProduct = (d) => { if (d.codigo) S.store.set('productos', d.codigo, { nombre: d.nombre, categoria: d.categoria }); };
+
+function storeProduct(p) {
+  const data = productData(p);
+  const dup = data.codigo && S.data.estante.find((x) => x.codigo === data.codigo && x.seccion === data.seccion && (x.unidad || 'uds') === data.unidad);
+  if (dup) {
+    S.store.update('estante', dup.id, { nombre: data.nombre, categoria: data.categoria ?? dup.categoria ?? null, precio: data.precio ?? dup.precio ?? null, caduca: [data.caduca, dup.caduca].filter(Boolean).sort()[0] || null });
+    S.store.inc('estante', dup.id, 'cantidad', data.cantidad);
+  } else S.store.add('estante', { ...data, addedAt: Date.now() });
+  rememberProduct(data);
+  if (p.compra) S.store.update('compras', p.compra, { guardado: p.doneAt });
+}
+
+function needZone() {
+  if (S.data.secciones.length) return false;
+  toast('Primero crea una zona de la despensa'); sectionsSheet(true);
+  return true;
+}
+
+function addSheet(preset = {}) {
+  if (needZone()) return;
+  dSheet('Añadir a Despensa', (body, close) => {
+    const row = (ic, label, fn) => h('button', { type: 'button', class: 'pick-row', onclick: () => { close(); fn(); } }, icon(ic), h('span', {}, label));
+    const pending = getDraft().length;
+    body.append(
+      pending > 0 && row('despensa', `Seguir revisando (${pending})`, reviewSheet),
+      row('teclado', 'Escribirlo', () => writeSheet(preset)),
+      row('barras', 'Escanear códigos', () => scanSheet(preset)),
+      row('compras', 'Guardar la compra', () => fromShopping(preset)),
+      h('div', { class: 'tag', style: 'text-align:center' }, 'Lo revisas todo antes de que vaya a la despensa.'));
+  });
+}
+
+function fromShopping(preset) {
+  const done = S.data.compras.filter((c) => c.done && (c.lista || 'comida') === 'comida' && c.guardado !== (c.doneAt || 0));
+  const draft = getDraft();
+  const fresh = done.filter((c) => !draft.some((p) => p.compra === c.id));
+  setDraft(draft.concat(fresh.map((c) => newProduct({ ...parseProducto(c.name), seccion: preset.seccion, compra: c.id, doneAt: c.doneAt || 0 }))));
+  if (getDraft().length) reviewSheet();
+  else toast('No hay nada marcado como comprado en la lista de Comida');
+}
+
+function writeSheet(preset = {}) {
+  dSheet('Escribirlo', (body, close) => {
+    let cat = preset.categoria || '';
+    const input = h('input', { type: 'text', placeholder: 'p. ej. 2 leche, 500g carne picada', maxLength: 80, autocomplete: 'off', enterKeyHint: 'enter' });
+    const list = h('div', { class: 'chips wrap' });
+    const review = h('button', { type: 'button', class: 'btn primary', onclick: () => { add(input.value); close(); reviewSheet(); } });
+    const paint = () => {
+      const draft = getDraft();
+      list.replaceChildren(...draft.map((p, i) => h('button', { type: 'button', class: 'chip filled', 'aria-label': `Quitar ${p.nombre}`,
+        onclick: () => { const d = getDraft(); d.splice(i, 1); setDraft(d); paint(); } }, `${p.nombre || 'Sin nombre'} · ${qtyText(p)} ✕`)));
+      review.disabled = !draft.length && !input.value.trim();
+      review.textContent = review.disabled ? 'Nada todavía' : `Revisar (${draft.length + (input.value.trim() ? 1 : 0)})`;
+    };
+    const add = (text) => {
+      const items = lines(text).map((l) => newProduct({ ...parseProducto(l), categoria: cat, seccion: preset.seccion }));
+      if (!items.length) return;
+      setDraft(getDraft().concat(items));
+      input.value = '';
+      paint();
+    };
+    const cats = h('div', { class: 'chips', 'data-noswipe': '' }, CATEGORIAS.map(([c]) => h('button', { type: 'button', class: 'chip' + (c === cat ? ' on' : ''), 'aria-pressed': String(c === cat),
+      onclick: (e) => {
+        cat = cat === c ? '' : c;
+        cats.querySelectorAll('.chip').forEach((b) => { const on = b === e.currentTarget && !!cat; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+      } }, catLabel(c))));
+    input.addEventListener('input', paint);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(input.value); } });
+    input.addEventListener('paste', (e) => {
+      const text = e.clipboardData?.getData('text') || '';
+      if (/\n/.test(text.trim())) { e.preventDefault(); add(text); }
+    });
+    body.append(input, cats, list,
+      h('button', { type: 'button', class: 'btn ghost', onclick: () => { add(input.value); input.focus(); } }, 'Añadir otro'),
+      review,
+      h('div', { class: 'tag', style: 'text-align:center' }, 'Elige la categoría y pulsa Intro después de cada producto. Puedes pegar una lista entera.'));
+    paint();
+    setTimeout(() => input.focus(), 60);
+  });
+}
+
+function reviewSheet() {
+  const draft = getDraft();
+  if (!draft.length) return;
+  dSheet('Revisar y guardar', (body, close) => {
+    const keep = () => setDraft(draft);
+    let cards = [];
+    const paint = () => {
+      if (!draft.length) { close(); return; }
+      cards = draft.map((p, i) => productCard(p, keep, () => { draft.splice(i, 1); keep(); paint(); }));
+      body.replaceChildren();
+      body.append(
+        h('div', { class: 'resume' }, h('span', {}, 'Sigues donde lo dejaste.'),
+          h('button', { type: 'button', class: 'mini text', onclick: () => { if (confirm('¿Descartar todo lo que estás revisando?')) { setDraft([]); close(); } } }, 'Descartar')),
+        cards.map((c) => c.el),
+        h('div', { class: 'save-bar two-btns' },
+          h('button', { type: 'button', class: 'btn ghost', onclick: () => { close(); addSheet(); } }, 'Añadir más'),
+          h('button', { type: 'button', class: 'btn primary', onclick: save }, `✓ Guardar ${draft.length}`)));
+    };
+    const save = () => {
+      const missing = draft.findIndex((p) => !String(p.nombre).trim());
+      if (missing >= 0) { bad(cards[missing].name); return; }
+      draft.forEach(storeProduct);
+      S.ui.lastSec = draft[draft.length - 1].seccion;
+      toast(`${draft.length} ${plural(draft.length, 'producto guardado', 'productos guardados')}`);
+      setDraft([]);
+      close();
+    };
+    paint();
+  });
+}
+
+function itemSheet(it) {
+  dSheet('Editar producto', (body, close) => {
+    const p = { ...it, nombre: it.nombre || '', categoria: it.categoria || '', caduca: it.caduca || '', precio: it.precio ?? null, cantidad: it.cantidad ?? 1, unidad: it.unidad || 'uds', codigo: it.codigo || '' };
+    const before = productData(p);
+    const card = productCard(p, () => {});
+    body.append(card.el,
+      h('button', { class: 'btn primary', onclick: () => {
+        const data = productData(p);
+        if (!data.nombre) { bad(card.name); return; }
+        const diff = changes(data, before);
+        if (Object.keys(diff).length) { S.store.update('estante', it.id, diff); rememberProduct(data); }
+        close();
+      } }, 'Guardar'),
+      h('button', { class: 'btn ghost', onclick: () => addToList(it.nombre, 'comida') }, '🛒 Añadir a la compra'),
+      h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Quitar este producto de la despensa?')) { S.store.del('estante', it.id); close(); } } }, 'Quitar de la despensa'));
+  });
+}
+
 function chromeEstante(box) {
   const U = S.ui;
-  const secs = byOrder(S.data.secciones);
-  box.append(
-    searchBox(U.estSearch, '🔎 Buscar producto…', (v) => { U.estSearch = v; renderView(); }),
-    h('div', { class: 'chips wrap' },
-      h('button', { class: 'chip' + (U.estSec === 'todas' ? ' on' : ''), onclick: () => { U.estSec = 'todas'; refresh(); } }, 'Todo'),
-      secs.map((s) => h('button', { class: 'chip' + (U.estSec === s.id ? ' on' : ''), onclick: () => { U.estSec = s.id; refresh(); } }, `${s.emoji} ${s.name}`)),
-      h('button', { class: 'chip add', onclick: () => sectionsSheet(true) }, '＋ Añadir zona')));
+  box.append(seg([['estante', 'Estante'], ['informe', 'Informe']], U.estTab || 'estante', (v) => { U.estTab = v; refresh(); }),
+    U.estSearchOn && searchBox(U.estSearch, '🔎 Buscar producto…', (v) => { U.estSearch = v; renderView(); }));
+}
+
+function toggleSearch() {
+  const U = S.ui;
+  U.estSearchOn = !U.estSearchOn;
+  U.estSearch = '';
+  U.estTab = 'estante';
+  refresh();
+  if (U.estSearchOn) $('#subbar input[type=search]')?.focus();
+}
+
+const jars = (colors) => h('div', { class: 'shelf', 'aria-hidden': 'true' }, colors.map((c) => h('span', { class: 'jar' + (c ? '' : ' empty-jar'), style: c ? `--j:${c}` : null })));
+
+function viewReport(root) {
+  const all = S.data.estante;
+  const card = (title, rows) => h('section', { class: 'card group' }, h('div', { class: 'group-head' }, h('div', { class: 'group-title' }, title)),
+    rows.length ? rows : h('div', { class: 'tag', style: 'padding:6px 14px 14px' }, 'Nada que mostrar.'));
+  const line = (a, b) => h('div', { class: 'row' }, h('div', { class: 'row-main' }, a), h('div', {}, b));
+  const soon = all.filter((x) => x.caduca && daysLeft(x.caduca) <= 3).sort((a, b) => a.caduca.localeCompare(b.caduca));
+  root.append(
+    card('Resumen', [line('Productos', all.length), line('Caducados o a punto', soon.length), line('Valor apuntado', eur(sum(all.map((x) => x.precio || 0))))]),
+    card('Usar primero', soon.map((x) => line(x.nombre, expiryBadge(x.caduca)))),
+    card('Por categoría', CATEGORIAS.map(([c]) => [c, all.filter((x) => (x.categoria || 'otros') === c).length]).filter(([, n]) => n).map(([c, n]) => line(catLabel(c), n))));
 }
 
 function viewEstante(root) {
   const U = S.ui;
+  if (U.estTab === 'informe') { viewReport(root); return; }
   const secs = byOrder(S.data.secciones);
   if (U.estSec !== 'todas' && !secs.some((s) => s.id === U.estSec)) U.estSec = 'todas';
+  const cat = U.estCat || '';
   const q = norm(U.estSearch);
   const all = S.data.estante;
-  const items = all.filter((x) => !q || norm(x.nombre).includes(q));
   const soon = all.filter((x) => x.caduca && daysLeft(x.caduca) <= 3);
+  const pending = getDraft().length;
+  const preset = U.estSec === 'todas' ? {} : { seccion: U.estSec };
 
-  root.append(h('section', { class: 'hero' + (soon.length ? ' warm' : ' green') },
-    h('div', { class: 'hero-row' },
-      h('div', {},
-        h('div', { class: 'hero-kicker' }, 'En casa ahora'),
-        h('div', { class: 'hero-big' }, `${all.length} producto${all.length === 1 ? '' : 's'}`),
-        h('div', { class: 'hero-kicker', style: 'margin-top:2px' }, `${sum(all.map((x) => x.cantidad ?? 1))} unidades · ${soon.length ? `⚠️ ${soon.length} caduca(n) pronto o ya caducado(s)` : 'todo en fecha ✓'}`)),
-      h('div', { class: 'hero-pct' }, '🧊'))));
+  root.append(h('section', { class: 'pantry-hero' },
+    h('div', { class: 'hero-kicker' }, new Date().toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '').toUpperCase()),
+    jars(['#5f8f5a', '#c9a36a', '#4f7fb0', '#7fa352', '#d98a3d']),
+    h('h2', {}, all.length ? `${all.length} ${plural(all.length, 'producto', 'productos')} en casa` : 'Tu estante está vacío'),
+    h('p', {}, !all.length ? 'Añade lo que tienes en la nevera, el congelador y el armario. Despensa te muestra qué usar primero.'
+      : soon.length ? `⚠️ ${soon.length} ${plural(soon.length, 'caduca', 'caducan')} pronto o ya ${plural(soon.length, 'ha caducado', 'han caducado')}.` : 'Todo en fecha ✓'),
+    h('button', { class: 'btn primary', onclick: () => addSheet(preset) }, all.length ? '+ Añadir productos' : '+ Añade tus primeros productos'),
+    h('button', { class: 'btn outline', onclick: () => scanSheet(preset) }, icon('barras'), h('span', {}, 'Escanear códigos de barras')),
+    pending > 0 && h('button', { class: 'btn outline', onclick: reviewSheet }, `Seguir revisando (${pending})`)));
 
-  if (!all.length) {
-    root.append(h('div', { class: 'empty' }, h('div', { class: 'big' }, '📷'), h('b', {}, 'El estante está vacío'),
-      'Pulsa la cámara para escanear el código de barras de un producto, o + para añadirlo a mano.'));
-    return;
-  }
+  root.append(h('h2', { class: 'zones-title' }, 'Zonas'),
+    h('div', { class: 'zone-grid' },
+      secs.map((s) => {
+        const n = all.filter((x) => x.seccion === s.id).length;
+        const on = U.estSec === s.id;
+        return h('div', { class: 'zone-card' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: () => { U.estSec = on ? 'todas' : s.id; renderView(); } },
+          jars(n ? ['#c9a36a', '#5f8f5a'] : ['']),
+          h('b', {}, `${s.emoji} ${s.name}`),
+          h('span', { class: 'tag' }, n ? `${n} ${plural(n, 'producto', 'productos')}` : 'Vacía'),
+          h('span', { class: 'bar', 'aria-hidden': 'true' }, h('i', { style: `width:${all.length ? Math.round((n / all.length) * 100) : 0}%` })));
+      }),
+      h('button', { type: 'button', class: 'zone-card add', onclick: () => sectionsSheet(true) }, '+ Añadir zona')));
 
+  if (!all.length) return;
+  root.append(h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtrar por categoría' }, [['', 'Todas'], ...CATEGORIAS.map(([c]) => [c, catLabel(c)])].map(([c, l]) =>
+    h('button', { class: 'chip' + (cat === c ? ' on' : ''), 'aria-pressed': String(cat === c), onclick: () => { U.estCat = c; renderView(); } }, l))));
+
+  const items = all.filter((x) => (!q || norm(x.nombre).includes(q)) && (!cat || (x.categoria || 'otros') === cat));
   const known = new Set(secs.map((s) => s.id));
   const groups = secs.map((s) => ({ id: s.id, title: s.name, emoji: s.emoji, items: items.filter((x) => x.seccion === s.id) }));
   const orphans = items.filter((x) => !known.has(x.seccion));
   if (orphans.length) groups.push({ id: null, title: 'Sin zona', emoji: '📦', items: orphans });
-  const shown = groups.filter((g) => (U.estSec === 'todas' ? (g.items.length || !q) : g.id === U.estSec));
-  if (q && !items.length) { root.append(h('div', { class: 'empty' }, h('b', {}, 'Sin resultados'))); return; }
+  const shown = groups.filter((g) => (U.estSec === 'todas' || g.id === U.estSec) && g.items.length);
+  if (!shown.length) { root.append(h('div', { class: 'empty' }, h('b', {}, 'Sin resultados'))); return; }
   shown.forEach((g) => {
     const sorted = [...g.items].sort((a, b) => (a.caduca || '9999').localeCompare(b.caduca || '9999') || String(a.nombre).localeCompare(String(b.nombre)));
     root.append(h('section', { class: 'card group' },
       h('div', { class: 'group-head' },
         h('div', { class: 'group-title' }, h('span', { class: 'emoji' }, g.emoji), g.title),
         h('div', { class: 'group-count' }, g.items.length),
-        g.id && h('button', { class: 'mini', 'aria-label': 'Añadir aquí', onclick: () => itemSheet(null, { seccion: g.id }) }, icon('plus'))),
-      sorted.length ? sorted.map(estRow) : h('div', { class: 'tag', style: 'padding:6px 14px 14px' }, 'Vacío. Escanea o añade un producto con +.')));
+        g.id && h('button', { class: 'mini', 'aria-label': `Añadir en ${g.title}`, onclick: () => addSheet({ seccion: g.id }) }, icon('plus'))),
+      sorted.map(estRow)));
   });
 }
 
@@ -1171,102 +1458,52 @@ function expiryBadge(s) {
 }
 
 function estRow(it) {
+  const step = unitStep(it.unidad);
   return h('div', { class: 'row' },
     h('div', { class: 'row-main', onclick: () => itemSheet(it) },
       h('div', { class: 'row-title' }, it.nombre),
-      (it.caduca || it.codigo) && h('div', { class: 'row-meta' }, it.caduca && expiryBadge(it.caduca), it.codigo && h('span', {}, `▮▯ ${it.codigo}`))),
+      h('div', { class: 'row-meta' }, it.categoria && h('span', {}, catLabel(it.categoria)), it.caduca && expiryBadge(it.caduca), it.precio != null && h('span', {}, eur(it.precio)))),
     h('div', { class: 'stepper' },
-      h('button', { 'aria-label': `Quitar uno de ${it.nombre}`, onclick: () => {
-        if ((it.cantidad ?? 1) <= 1) finishedSheet(it);
-        else S.store.inc('estante', it.id, 'cantidad', -1);
+      h('button', { 'aria-label': `Quitar de ${it.nombre}`, onclick: () => {
+        if ((it.cantidad ?? 1) <= step) finishedSheet(it);
+        else S.store.inc('estante', it.id, 'cantidad', -step);
       } }, '−'),
-      h('b', {}, it.cantidad ?? 1),
-      h('button', { 'aria-label': `Añadir uno de ${it.nombre}`, onclick: () => S.store.inc('estante', it.id, 'cantidad', 1) }, '+')));
+      h('b', {}, it.unidad && it.unidad !== 'uds' ? qtyText(it) : it.cantidad ?? 1),
+      h('button', { 'aria-label': `Añadir a ${it.nombre}`, onclick: () => S.store.inc('estante', it.id, 'cantidad', step) }, '+')));
 }
 
 function finishedSheet(it) {
   openSheet('Se ha acabado', (body, close) => {
     body.append(
-      h('div', {}, `Era la última unidad de «${it.nombre}».`),
+      h('div', {}, `Ya no queda más «${it.nombre}».`),
       [['comida', '🥕 Quitar y apuntar en Comida'], ['hogar', '🔧 Quitar y apuntar en Hogar']].map(([lista, label]) =>
         h('button', { class: 'btn primary', onclick: () => { addToList(it.nombre, lista); S.store.del('estante', it.id); close(); } }, label)),
-      h('button', { class: 'btn ghost', onclick: () => { S.store.del('estante', it.id); close(); } }, 'Solo quitarlo del estante'),
+      h('button', { class: 'btn ghost', onclick: () => { S.store.del('estante', it.id); close(); } }, 'Solo quitarlo de la despensa'),
       h('button', { class: 'btn ghost', onclick: () => close() }, 'Cancelar'));
   });
-}
-
-function itemSheet(it, preset = {}, onDone) {
-  const secs = byOrder(S.data.secciones);
-  if (!secs.length) { toast('Primero crea una zona del estante'); sectionsSheet(true); if (onDone) onDone(); return; }
-  const prev = preset.codigo ? S.data.estante.find((x) => x.codigo === preset.codigo) : null;
-  const init = {
-    nombre: it?.nombre ?? preset.nombre ?? prev?.nombre ?? '',
-    cantidad: it?.cantidad ?? 1,
-    seccion: it?.seccion ?? preset.seccion ?? prev?.seccion ?? S.ui.lastSec ?? secs[0].id,
-    caduca: it?.caduca ?? '',
-    codigo: it?.codigo ?? preset.codigo ?? '',
-  };
-  const title = it ? 'Editar producto' : preset.codigo ? '📷 Producto escaneado' : 'Añadir al estante';
-  openSheet(title, (body, close) => {
-    const name = h('input', { type: 'text', value: init.nombre, placeholder: 'Ej. Leche entera', maxLength: 80, autocomplete: 'off' });
-    const qty = h('input', { type: 'number', min: 1, step: 1, inputMode: 'numeric', value: init.cantidad });
-    const sec = h('select', {}, secs.map((s) => h('option', { value: s.id }, `${s.emoji} ${s.name}`)));
-    sec.value = secs.some((s) => s.id === init.seccion) ? init.seccion : secs[0].id;
-    const exp = h('input', { type: 'date', value: init.caduca });
-    const code = h('input', { type: 'text', inputMode: 'numeric', value: init.codigo, placeholder: 'Opcional', maxLength: 30 });
-    const read = () => ({ nombre: name.value.trim(), cantidad: Math.max(it?.cantidad === 0 ? 0 : 1, Math.round(Number(qty.value) || 0)), seccion: sec.value, caduca: exp.value || null, codigo: code.value.replace(/[^A-Za-z0-9_-]/g, '') || null });
-    const before = read();
-    const save = () => {
-      const data = read();
-      const { nombre: n, cantidad: q, codigo } = data;
-      if (!n) { bad(name); return; }
-      S.ui.lastSec = data.seccion;
-      if (it) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('estante', it.id, diff); }
-      else {
-        const dup = codigo && S.data.estante.find((x) => x.codigo === codigo && x.seccion === data.seccion);
-        if (dup) {
-          S.store.update('estante', dup.id, { nombre: n, caduca: [data.caduca, dup.caduca].filter(Boolean).sort()[0] || null });
-          S.store.inc('estante', dup.id, 'cantidad', q);
-          toast(`${n}: ahora ${(dup.cantidad ?? 1) + q}`);
-        } else S.store.add('estante', { ...data, addedAt: Date.now() });
-      }
-      if (codigo) S.store.set('productos', codigo, { nombre: n });
-      close();
-    };
-    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
-    body.append(
-      preset.codigo && !preset.nombre && !prev && h('div', { class: 'banner', style: 'margin:0' }, navigator.onLine ? 'No he encontrado este código. Escribe el nombre y la próxima vez se rellenará solo.' : 'Sin conexión: no he podido buscar el código. Escribe el nombre.'),
-      field('Producto', name),
-      h('div', { class: 'two', style: 'display:grid;grid-template-columns:1fr 1fr;gap:10px' }, field('Cantidad', qty), field('Dónde', sec)),
-      field('Caducidad (opcional)', exp),
-      field('Código de barras', code),
-      h('button', { class: 'btn primary', onclick: save }, it ? 'Guardar' : 'Añadir al estante'),
-      it && h('button', { class: 'btn ghost', onclick: () => addToList(it.nombre, 'comida') }, '🛒 Añadir a la compra'),
-      it && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Quitar este producto del estante?')) { S.store.del('estante', it.id); close(); } } }, 'Quitar del estante'));
-    if (!it) setTimeout(() => (init.nombre ? qty : name).focus(), 80);
-  }, onDone);
 }
 
 /* ---------- Escáner de códigos de barras ---------- */
 async function lookupProduct(code) {
   const own = S.data.productos.find((p) => p.id === code);
-  if (own && own.nombre) return { nombre: own.nombre, origen: 'propio' };
+  if (own && own.nombre) return { nombre: own.nombre, categoria: own.categoria || '' };
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 6000);
-    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,quantity`, { signal: ctrl.signal });
+    const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,brands,categories_tags`, { signal: ctrl.signal });
     clearTimeout(t);
     const j = await r.json();
     const p = j && j.status === 1 ? j.product : null;
     if (p && p.product_name) {
       const marca = String(p.brands || '').split(',')[0].trim();
-      return { nombre: p.product_name + (marca ? ` (${marca})` : ''), origen: 'openfoodfacts' };
+      return { nombre: p.product_name + (marca ? ` (${marca})` : ''), categoria: categoriaDe(p.categories_tags) };
     }
   } catch { /* sin red o sin resultado */ }
   return null;
 }
 
-function scanSheet() {
+function scanSheet(preset = {}) {
+  if (needZone()) return;
   let stream = null; let ctl = null; let timer = null; let closed = false;
   let paused = false; let last = ''; let lastAt = 0;
   const stop = () => {
@@ -1274,8 +1511,13 @@ function scanSheet() {
     clearInterval(timer);
     if (ctl) { try { ctl.stop(); } catch { /* nada */ } }
     if (stream) stream.getTracks().forEach((t) => t.stop());
+    scheduleRender();
   };
-  openSheet('📷 Escanear producto', (body) => {
+  openSheet('📷 Escanear códigos', (body, close) => {
+    body.closest('.sheet').classList.add('desp-sheet');
+    const review = h('button', { type: 'button', class: 'btn primary', onclick: () => { close(); reviewSheet(); } });
+    const paintReview = () => { const n = getDraft().length; review.disabled = !n; review.textContent = n ? `Revisar (${n})` : 'Nada todavía'; };
+    paintReview();
     const video = h('video', { class: 'scan-video', playsinline: true, autoplay: true, muted: true });
     video.muted = true;
     const status = h('div', { class: 'tag', style: 'text-align:center', id: 'scanStatus', role: 'status' }, 'Iniciando cámara…');
@@ -1289,16 +1531,26 @@ function scanSheet() {
       if (navigator.vibrate) navigator.vibrate(60);
       status.textContent = `Código ${code} · buscando producto…`;
       const info = await lookupProduct(code);
-      itemSheet(null, { codigo: code, nombre: info ? info.nombre : '' }, () => {
-        paused = false;
-        lastAt = Date.now(); // el mismo código no vuelve a saltar mientras sigues apuntando al producto
-        status.textContent = 'Apunta al siguiente código de barras';
-      });
+      if (closed) return;
+      const draft = getDraft();
+      const again = draft.find((p) => p.codigo === code);
+      if (again) again.cantidad += unitStep(again.unidad);
+      else {
+        const prev = S.data.estante.find((x) => x.codigo === code);
+        draft.push(newProduct({ codigo: code, nombre: info?.nombre || '', categoria: info?.categoria || prev?.categoria || '', seccion: preset.seccion || prev?.seccion }));
+      }
+      setDraft(draft);
+      paintReview();
+      paused = false;
+      lastAt = Date.now(); // el mismo código no vuelve a saltar mientras sigues apuntando al producto
+      status.textContent = info ? `✓ ${info.nombre}. Apunta al siguiente.`
+        : `✓ Código ${code} apuntado. ${navigator.onLine ? 'No lo conozco' : 'Sin conexión'}: pon el nombre al revisar.`;
     };
 
     body.append(
       h('div', { class: 'scan-box' }, video, h('div', { class: 'scan-frame' }), h('div', { class: 'scan-line' })),
       status,
+      review,
       h('div', { class: 'row-inline' }, manual, h('button', { class: 'btn small primary', style: 'width:auto;flex:none', onclick: () => { onCode(manual.value); manual.value = ''; } }, 'Buscar')),
       h('div', { class: 'tag' }, 'Los productos se buscan en Open Food Facts (base de datos libre). Lo que corrijas se recuerda para la próxima vez.'));
 
@@ -1529,9 +1781,9 @@ function viewInicio(root) {
     tile({ id: 'recetas', cls: 't-blue', ic: 'recetas', label: 'Recetas', num: S.data.recetas.length, unit: plural(S.data.recetas.length, 'receta', 'recetas'),
       sub: S.data.recetas.length ? 'guardadas' : 'Guarda la primera',
       add: () => recetaForm(null), addLabel: 'Nueva receta' }),
-    tile({ id: 'estante', cls: 't-amber', ic: 'estante', label: 'Estante', num: st.est.length, unit: plural(st.est.length, 'producto', 'productos'),
-      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? (() => { const u = sum(st.est.map((x) => x.cantidad ?? 1)); return `${u} ${plural(u, 'unidad', 'unidades')}`; })() : 'Está vacío'),
-      add: () => itemSheet(null, {}), addLabel: 'Añadir producto' }),
+    tile({ id: 'estante', cls: 't-amber', ic: 'estante', label: 'Despensa', num: st.est.length, unit: plural(st.est.length, 'producto', 'productos'),
+      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? 'todo en fecha' : 'Está vacía'),
+      add: () => addSheet(), addLabel: 'Añadir producto' }),
     tile({ id: 'gastos', cls: 't-red', ic: 'gastos', label: 'Gastos', num: eurTile(gastosAcumulado()), unit: 'en total', money: true,
       sub: `Este mes: ${eur(gastosMes(monthKey(new Date())))}`,
       add: () => gastoSheet(null), addLabel: 'Añadir gasto' })));
@@ -1987,7 +2239,7 @@ const REMINDERS = [
   ['manana', '☀️', 'Resumen matutino', 'Tareas pendientes y eventos de hoy.'],
   ['tarde', '🌙', 'Resumen vespertino', 'Tareas que siguen sin hacer.'],
   ['servicios', '⚡', 'Recordatorios de servicios', 'El día que toca pagar un gasto fijo.'],
-  ['pronto', '🫙', 'Recordatorio de usar pronto', 'Un aviso los días en que conviene usar algún alimento del estante.'],
+  ['pronto', '🫙', 'Recordatorio de usar pronto', 'Un aviso los días en que conviene usar algún alimento de la despensa.'],
 ];
 const TIPOS_AVISO = [
   ['asignada', 'Tarea asignada', 'Cuando te asignan una tarea'],
@@ -2119,7 +2371,7 @@ function settingsSheet() {
       h('button', { class: 'btn ghost', onclick: notifSheet }, '🔔 Notificaciones'),
       section('Casa'),
       h('button', { class: 'btn ghost', onclick: () => { close(); zonesSheet(); } }, '🏠 Zonas de la casa (tareas)'),
-      h('button', { class: 'btn ghost', onclick: () => { close(); sectionsSheet(); } }, '🧊 Zonas del estante'),
+      h('button', { class: 'btn ghost', onclick: () => { close(); sectionsSheet(); } }, '🧊 Zonas de la despensa'),
       section('Datos'),
       h('button', { class: 'btn ghost', onclick: () => {
         const { dispositivos, ...data } = S.data;
@@ -2221,7 +2473,7 @@ const TABS = {
   compras: { title: 'Compras', chrome: chromeCompras, view: viewCompras },
   menu: { title: 'Menú semanal', chrome: chromeMenu, view: viewMenu },
   recetas: { title: 'Recetas', chrome: chromeRecetas, view: viewRecetas },
-  estante: { title: 'Estante', chrome: chromeEstante, view: viewEstante },
+  estante: { title: 'Despensa', chrome: chromeEstante, view: viewEstante },
   gastos: { title: 'Gastos', chrome: chromeGastos, view: viewGastos },
 };
 const isSection = (tab) => tab !== 'inicio' && tab !== 'calendario';
@@ -2278,7 +2530,7 @@ function paintActions() {
   }
   if (S.tab === 'tareas') box.append(btn('plus', 'Añadir tarea', () => taskSheet(null)));
   if (S.tab === 'recetas') box.append(btn('plus', 'Nueva receta', () => recetaForm(null)));
-  if (S.tab === 'estante') box.append(btn('plus', 'Añadir a mano', () => itemSheet(null, {})), btn('camera', 'Escanear código de barras', scanSheet, 'Escanear'));
+  if (S.tab === 'estante') box.append(btn('buscar', 'Buscar producto', toggleSearch));
   box.hidden = !box.children.length;
 }
 
@@ -2333,6 +2585,8 @@ function maybeSeed() {
     DEFAULT_ZONES.forEach((z) => S.store.set('zonas', z.id, { name: z.name, emoji: z.emoji, order: z.order }));
     S.store.set('ajustes', 'main', { seeded: true, comidasDia: main?.comidasDia || 3 });
   }
+  const armario = S.srv.secciones && S.data.secciones.find((z) => z.id === 'estante' && z.name === 'Estante');
+  if (armario) S.store.update('secciones', armario.id, { name: 'Armario' }); // nombre de fábrica antiguo
   if (S.srv.secciones && !S.seeding.secciones && !(main && main.seededEstante) && !S.data.secciones.length) {
     S.seeding.secciones = true;
     DEFAULT_SECTIONS.forEach((z) => S.store.set('secciones', z.id, { name: z.name, emoji: z.emoji, order: z.order }));
@@ -2444,7 +2698,7 @@ function onboarding(inviteCode) {
   root.replaceChildren(h('div', { class: 'welcome' },
     h('div', { class: 'logo-big' }, '🏡'),
     h('h2', {}, 'Nuestro hogar'),
-    h('p', {}, inviteCode ? 'Te han invitado a un hogar compartido. Solo dinos cómo te llamas.' : 'Tareas, compras, menú, recetas, estante y gastos, compartidos entre vosotros.'),
+    h('p', {}, inviteCode ? 'Te han invitado a un hogar compartido. Solo dinos cómo te llamas.' : 'Tareas, compras, menú, recetas, despensa y gastos, compartidos entre vosotros.'),
     h('div', { class: 'card' },
       field('¿Cómo te llamas?', name),
       inviteCode

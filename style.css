@@ -433,3 +433,43 @@ body.lock #actions { visibility: hidden; }
 .mp-day.today { box-shadow: inset 0 0 0 1.5px var(--tk-blue, #7ea6ff); }
 .mp-day.on { background: var(--primary); color: #fff; }
 .mp-nav { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
+
+/* ---------- Despensa ---------- */
+body[data-tab=estante], .desp-sheet { --primary: #e9a23b; --primary-ink: #1a1204; --primary-soft: rgba(233, 162, 59, .18); }
+body[data-tab=estante] .seg button.on { background: var(--primary); color: var(--primary-ink); }
+body[data-tab=estante] .chip.on, .desp-sheet .chip.on { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.pantry-hero { display: flex; flex-direction: column; gap: 12px; text-align: center; padding: 18px; border-radius: 28px; background: linear-gradient(180deg, #3a2a17, #1d150c); border: 1px solid #4a371f; }
+.pantry-hero .hero-kicker { text-align: left; font-weight: 700; color: #e9c99a; }
+.pantry-hero h2 { margin: 0; font-size: 22px; }
+.pantry-hero p { margin: 0; color: #d8cbb8; }
+.pantry-hero .btn, .desp-sheet .btn { border-radius: 999px; min-height: 52px; }
+.btn.outline { border: 1.5px solid var(--primary); color: var(--primary); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn svg { width: 22px; height: 22px; flex: none; }
+.shelf { display: flex; justify-content: center; align-items: flex-end; gap: 10px; min-height: 76px; padding: 0 8px; border-bottom: 8px solid #7a5530; border-radius: 3px; }
+.jar { position: relative; display: block; width: 34px; height: 48px; border-radius: 9px; background: var(--j, transparent); flex: none; }
+.jar::before { content: ''; position: absolute; top: -9px; left: 5px; right: 5px; height: 7px; border-radius: 3px; background: #b9a58a; }
+.jar:nth-child(2) { height: 62px; } .jar:nth-child(4) { height: 56px; }
+.empty-jar { border: 2px dashed #8d8d9e; }
+.zones-title { margin: 6px 0 0; font-size: 18px; }
+.zone-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.zone-card { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 20px; background: var(--card); border: 1.5px solid var(--line); min-width: 0; }
+.zone-card.on { border-color: var(--primary); }
+.zone-card .shelf { min-height: 62px; margin-bottom: 6px; border-bottom-width: 5px; }
+.zone-card.add { align-items: center; justify-content: center; border-style: dashed; background: none; min-height: 110px; font-weight: 700; color: var(--primary); }
+.zone-card .bar { display: block; height: 5px; border-radius: 9px; background: var(--card2); overflow: hidden; }
+.zone-card .bar i { display: block; height: 100%; background: var(--primary); }
+.pick-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 0 18px; border-radius: 18px; background: var(--card2); border: 1px solid var(--line); font-weight: 700; text-align: left; }
+.pick-row svg { width: 24px; height: 24px; flex: none; color: var(--primary); }
+.desp-sheet .chip { min-height: 48px; }
+.desp-sheet .chips:not(.wrap) { flex-shrink: 0; }
+.desp-sheet .chip.filled { border-color: var(--primary); }
+.resume { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); }
+.prod-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); }
+.prod-head { display: flex; align-items: center; gap: 10px; }
+.prod-head input { flex: 1; min-width: 0; font-weight: 700; }
+.mini-jar { width: 24px; height: 32px; --j: #c9a36a; }
+.prod-qty { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.stepper input.qty { width: 84px; text-align: center; padding: 10px 4px; }
+.chip.unit { min-width: 72px; justify-content: center; }
+.two-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
