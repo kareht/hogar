@@ -61,6 +61,12 @@ export function isDone(t, now) {
   now = now instanceof Date ? now : new Date();
   if (!t || !t.doneKey) return false;
   if (t.freq === 'unica') return true;
+  if (scheduled(t)) {
+    if (!t.doneDay) return false;
+    if (t.modo === 'desde') return ymd(now) < ymd(dueAfter(t));
+    const last = findOccurrence(t, now, -1);
+    return t.doneDay >= (last ? ymd(last) : t.inicio);
+  }
   if (t.modo === 'desde' && t.doneDay) {
     const due = nextDue(t.freq, t.doneDay);
     return !!due && startOfDay(now) < due;
@@ -106,12 +112,12 @@ export function notifPrefs(saved, oldHora) {
   if (!saved?.tarde && Number.isFinite(oldHora)) out.tarde.hora = `${pad(oldHora)}:00`; // hora elegida en la versión anterior
   return out;
 }
-/** Día al que corresponde el recordatorio si toca ahora (hasta 3 h después de su hora), o null. */
+/** Día al que corresponde el recordatorio si toca ahora (hasta 6 h después de su hora, por si GitHub se retrasa), o null. */
 export function dueSlot(hora, wc) {
   const [h, m] = String(hora).split(':').map(Number);
   let at = new Date(wc.getFullYear(), wc.getMonth(), wc.getDate(), h, m);
   if (at > wc) at = new Date(wc.getFullYear(), wc.getMonth(), wc.getDate() - 1, h, m);
-  return wc - at <= 3 * 36e5 ? ymd(at) : null;
+  return wc - at <= 6 * 36e5 ? ymd(at) : null;
 }
 /** ¿Se cobra este gasto fijo ese día? */
 export function paysOn(g, day) {
@@ -130,7 +136,7 @@ const list = (a) => a.slice(0, 3).join(', ') + (a.length > 3 ? ` y ${a.length - 
  */
 export function notificaciones(dev, prefs, data, now = new Date()) {
   const out = { msgs: [], patch: {} };
-  if (!dev || dev.activo === false || !dev.sub) return out;
+  if (!dev || dev.activo === false || dev.caducada || !dev.sub) return out;
   let wc;
   try { wc = wallClock(dev.tz || 'Europe/Madrid', now); } catch { wc = wallClock('Europe/Madrid', now); }
   const me = dev.miembro;
@@ -140,7 +146,7 @@ export function notificaciones(dev, prefs, data, now = new Date()) {
   for (const k of ['manana', 'tarde', 'servicios', 'pronto']) {
     const day = prefs[k].on && dueSlot(prefs[k].hora, wc);
     if (!day || sent[k] === day) continue;
-    const pend = (data.tareas || []).filter((t) => !t.silenciada && !isDone(t, wc) && (!t.asignada?.length || !me || t.asignada.includes(me)));
+    const pend = (data.tareas || []).filter((t) => !t.silenciada && isPending(t, wc) && (!t.asignada?.length || !me || t.asignada.includes(me)));
     if (k === 'manana' || k === 'tarde') {
       const parts = [];
       if (pend.length) parts.push(`${pend.length} tarea(s): ${list(pend.map((t) => t.name))}`);
@@ -185,3 +191,79 @@ export function notificaciones(dev, prefs, data, now = new Date()) {
   out.patch.notified = [...seen].slice(-300);
   return out;
 }
+
+/** Solo los campos que se han cambiado en el formulario: así no se pisa lo que haya tocado el otro móvil. */
+export const changes = (now, before) => Object.fromEntries(Object.entries(now).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])));
+
+/* ---------- Horarios de tareas (cada N días/semanas/meses/años) ----------
+ * Solo para tareas con `inicio`; las antiguas siguen con las funciones de arriba. */
+const dayNo = (d) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+const lastDay = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+export const scheduled = (t) => !!t?.inicio && t.freq !== 'unica';
+
+function matches(t, d) {
+  const wd = (d.getDay() + 6) % 7; // 0 = lunes
+  if (t.freq === 'semanal') return (t.dias?.length ? t.dias : [(parseYmd(t.inicio).getDay() + 6) % 7]).includes(wd);
+  if (t.freq === 'mensual') {
+    const m = t.mensual || {};
+    if (m.modo === 'semana') return wd === m.dow && (m.semana === 5 ? d.getDate() + 7 > lastDay(d) : Math.ceil(d.getDate() / 7) === m.semana);
+    return d.getDate() === Math.min(m.dia || parseYmd(t.inicio).getDate(), lastDay(d));
+  }
+  if (t.freq === 'anual') {
+    const a = parseYmd(t.anual || t.inicio);
+    return d.getMonth() === a.getMonth() && d.getDate() === Math.min(a.getDate(), lastDay(d));
+  }
+  return true;
+}
+const periodNo = (freq, d) => (freq === 'semanal' ? Math.floor(dayNo(mondayOf(d)) / 7)
+  : freq === 'mensual' ? d.getFullYear() * 12 + d.getMonth() : freq === 'anual' ? d.getFullYear() : dayNo(d));
+const firsts = new Map(); // primera vez de cada horario: se calcula una sola vez
+function firstOf(t) {
+  const key = JSON.stringify([t.freq, t.inicio, t.dias, t.mensual, t.anual]);
+  if (!firsts.has(key)) {
+    let d = parseYmd(t.inicio);
+    for (let i = 0; i < 800 && !matches(t, d); i++) d = addDays(d, 1);
+    firsts.set(key, d);
+  }
+  return firsts.get(key);
+}
+/** ¿Toca ese día según el calendario? */
+export function occursOn(t, d) {
+  if (ymd(d) < t.inicio || !matches(t, d)) return false;
+  return (periodNo(t.freq, d) - periodNo(t.freq, firstOf(t))) % (t.cada || 1) === 0;
+}
+/** Último (step -1) o siguiente (step 1) día que toca, contando desde `from` incluido. */
+export function findOccurrence(t, from, step) {
+  let d = startOfDay(from);
+  if (step > 0 && ymd(d) < t.inicio) d = parseYmd(t.inicio);
+  const max = (t.cada || 1) * ({ semanal: 7, mensual: 31, anual: 366 }[t.freq] || 1) + 800;
+  for (let i = 0; i < max && (step > 0 || ymd(d) >= t.inicio); i++, d = addDays(d, step)) if (occursOn(t, d)) return d;
+  return null;
+}
+/** Modo «después de hacerla»: día en que vuelve a tocar. */
+export function dueAfter(t) {
+  if (!t.doneDay) return parseYmd(t.inicio);
+  const d = parseYmd(t.doneDay);
+  const n = t.cada || 1;
+  if (t.freq === 'semanal') return addDays(d, 7 * n);
+  if (t.freq === 'mensual') return addMonths(d, n);
+  if (t.freq === 'anual') return addMonths(d, 12 * n);
+  return addDays(d, n);
+}
+/** ¿Hay que hacerla ya? (ni hecha, ni todavía sin tocar) */
+export function isPending(t, now = new Date()) {
+  if (isDone(t, now)) return false;
+  const today = ymd(now);
+  if (!scheduled(t)) return !t.inicio || today >= t.inicio;
+  if (t.modo === 'desde') return today >= ymd(dueAfter(t));
+  const last = findOccurrence(t, now, -1);
+  if (!last || (t.doneDay && t.doneDay >= ymd(last))) return false;
+  return t.perdidos !== false || ymd(last) === today; // sin «días perdidos» solo cuenta el mismo día
+}
+const DAY_SHORT = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+export function everyLabel(freq, n = 1) {
+  const [one, many] = { diaria: ['día', 'días'], semanal: ['semana', 'semanas'], mensual: ['mes', 'meses'], anual: ['año', 'años'] }[freq] || ['día', 'días'];
+  return n === 1 ? `Cada ${one}` : `Cada ${n} ${many}`;
+}
+export const scheduleLabel = (t) => everyLabel(t.freq, t.cada || 1) +
+  (t.freq === 'semanal' && t.modo !== 'desde' && t.dias?.length ? ` · ${[...t.dias].sort().map((i) => DAY_SHORT[i]).join(', ')}` : '');

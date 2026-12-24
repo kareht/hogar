@@ -2,7 +2,8 @@ import { openStore, cloudReady, authState, signInGoogle, signOutUser } from './d
 import { vapidPublicKey } from './config.js';
 import {
   pad, ymd, monthKey, parseYmd, addDays, mondayOf, startOfDay,
-  periodKey, isDone, returnDate, nextDue, addMonths, zonedDate, notifPrefs,
+  periodKey, isDone, returnDate, nextDue, addMonths, zonedDate, notifPrefs, changes,
+  scheduled, isPending, occursOn, findOccurrence, dueAfter, everyLabel, scheduleLabel
 } from './logic.js';
 
 /* =====================================================================
@@ -187,10 +188,11 @@ const S = {
     recSearch: '', estSearch: '', estSec: 'todas', lastSec: null,
   },
 };
-const ST = { cols: {}, error: null };
+const ST = { cols: {}, errors: {}, error: null };
 
 /* ------------------------- Tareas ------------------------- */
 const isDoneNow = (t) => isDone(t, new Date());
+const isPendingNow = (t) => isPending(t, new Date());
 
 function toggleTask(t) {
   const now = new Date();
@@ -262,7 +264,7 @@ function openSheet(title, build, onClose, opts = {}) {
       x.textContent = 'Cancelar'; x.classList.add('cancel'); head.prepend(x);
     }
     let y0 = null; let dy = 0;
-    panel.addEventListener('touchstart', (e) => { y0 = head.contains(e.target) || body.scrollTop <= 0 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+    panel.addEventListener('touchstart', (e) => { y0 = !e.target.closest('[data-noswipe]') && (head.contains(e.target) || body.scrollTop <= 0) ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
     panel.addEventListener('touchmove', (e) => {
       if (y0 == null) return;
       dy = e.touches[0].clientY - y0;
@@ -362,26 +364,26 @@ function chromeTareas(box) {
 function viewTareas(root) {
   const U = S.ui;
   const all = S.data.tareas;
-  const total = all.length;
   const done = all.filter(isDoneNow).length;
+  const total = done + all.filter(isPendingNow).length; // las que aún no tocan no cuentan
   const pct = total ? Math.round((done / total) * 100) : 0;
 
   root.append(h('section', { class: 'hero' },
     h('div', { class: 'hero-row' },
       h('div', {},
         h('div', { class: 'hero-kicker' }, `Hola, ${S.name}`),
-        h('div', { class: 'hero-big' }, !total ? 'Empieza aquí' : done === total ? '¡Todo hecho! 🎉' : `${done} de ${total} hechas`)),
+        h('div', { class: 'hero-big' }, !all.length ? 'Empieza aquí' : !total ? 'Nada para hoy' : done === total ? '¡Todo hecho! 🎉' : `${done} de ${total} hechas`)),
       h('div', { class: 'hero-pct' }, total ? pct + '%' : '✨')),
     h('div', { class: 'bar' }, h('i', { style: `width:${pct}%` }))));
 
-  if (!total) {
+  if (!all.length) {
     root.append(h('div', { class: 'empty' }, h('div', { class: 'big' }, '🧹'),
       h('b', {}, 'Aún no hay tareas'), 'Pulsa + para añadir la primera: diaria, semanal, puntual…'));
     return;
   }
 
   const f = U.taskFilter;
-  const list = all.filter((t) => f === 'todas' || (f === 'pendientes' ? !isDoneNow(t) : isDoneNow(t)));
+  const list = all.filter((t) => f === 'todas' || (f === 'pendientes' ? isPendingNow(t) : isDoneNow(t)));
   if (!list.length) {
     root.append(h('div', { class: 'empty' }, h('div', { class: 'big' }, f === 'hechas' ? '🌱' : '✅'),
       h('b', {}, f === 'hechas' ? 'Nada hecho todavía' : 'No queda nada pendiente')));
@@ -425,14 +427,16 @@ function groupCard(g, showZone, rank) {
 function taskRow(t, showZone) {
   const d = isDoneNow(t);
   const z = zoneOf(t.zona);
-  const back = d ? returnDate(t) : null;
+  const next = scheduled(t) && !isPendingNow(t)
+    ? (t.modo === 'desde' ? dueAfter(t) : findOccurrence(t, addDays(new Date(), d ? 1 : 0), 1)) : null;
+  const back = scheduled(t) ? next : d ? returnDate(t) : null;
   const desde = t.modo === 'desde' && t.freq !== 'unica';
   return h('div', { class: 'row' + (d ? ' done' : '') },
     h('button', { class: 'check' + (d ? ' on' : ''), 'aria-label': `${d ? 'Marcar como pendiente' : 'Marcar como hecha'}: ${t.name}`, onclick: () => toggleTask(t) }, icon('check', '')),
     h('div', { class: 'row-main', onclick: () => taskSheet(t) },
       h('div', { class: 'row-title' }, t.name),
       h('div', { class: 'row-meta' },
-        h('span', { class: `pill f-${t.freq}`, title: desde ? 'Se cuenta desde que la haces' : '' }, (FREQ_LABEL[t.freq] || t.freq) + (desde ? ' ⟳' : '')),
+        h('span', { class: `pill f-${t.freq}`, title: desde ? 'Se cuenta desde que la haces' : '' }, (scheduled(t) ? scheduleLabel(t) : FREQ_LABEL[t.freq] || t.freq) + (desde ? ' ⟳' : '')),
         showZone && z && h('span', {}, `${z.emoji} ${z.name}`),
         whoNames(t.asignada) && h('span', {}, `👤 ${whoNames(t.asignada)}`),
         t.comments?.length && h('span', {}, `💬 ${t.comments.length}`),
@@ -445,67 +449,221 @@ function taskRow(t, showZone) {
     }, icon(t.silenciada ? 'bellOff' : 'bell', '')));
 }
 
+const MAX_CADA = { diaria: 30, semanal: 26, mensual: 24, anual: 10 };
+const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+const ORDINALS = [[1, 'Primer'], [2, 'Segundo'], [3, 'Tercer'], [4, 'Cuarto'], [5, 'Último']];
+const dayMonth = (s) => parseYmd(s).toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });
+
+/* Calendario por meses que se pasa con el dedo (desplazamiento nativo con imán). */
+function monthPicker(value, onPick) {
+  let selected = value;
+  const today = ymd(new Date());
+  const base = parseYmd(value);
+  const track = h('div', { class: 'mp-track' });
+  const buttons = [];
+  for (let i = -12; i <= 24; i++) {
+    const first = new Date(base.getFullYear(), base.getMonth() + i, 1);
+    const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+    const grid = h('div', { class: 'mp-grid' }, WEEKDAYS.map((w) => h('span', { class: 'mp-wd', 'aria-hidden': 'true' }, w[0])),
+      Array.from({ length: (first.getDay() + 6) % 7 }, () => h('span', {})));
+    for (let n = 1; n <= days; n++) {
+      const key = ymd(new Date(first.getFullYear(), first.getMonth(), n));
+      const b = h('button', { type: 'button', class: 'mp-day' + (key === today ? ' today' : ''), 'data-day': key, 'aria-label': fmtLong(parseYmd(key)),
+        onclick: () => { selected = key; paint(); onPick(key); } }, n);
+      buttons.push(b);
+      grid.append(b);
+    }
+    track.append(h('div', { class: 'mp-month' },
+      h('div', { class: 'mp-title' }, first.toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })), grid));
+  }
+  const paint = () => buttons.forEach((b) => { const on = b.dataset.day === selected; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  const move = (n) => track.scrollBy({ left: n * track.clientWidth, behavior: 'smooth' });
+  const el = h('div', { class: 'mp', 'data-noswipe': '' }, track, h('div', { class: 'mp-nav' },
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Mes anterior', onclick: () => move(-1) }, '‹'),
+    h('span', { class: 'tag' }, 'Desliza para cambiar de mes'),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Mes siguiente', onclick: () => move(1) }, '›')));
+  el.hidden = true;
+  return {
+    el,
+    toggle() {
+      el.hidden = !el.hidden;
+      if (!el.hidden) { paint(); track.scrollLeft = 12 * track.clientWidth; }
+    },
+  };
+}
+
 function taskSheet(t, preZona) {
   const zonas = byOrder(S.data.zonas);
   if (!zonas.length) { toast('Primero crea alguna zona (Ajustes → Zonas)'); return; }
   openSheet(t ? 'Editar tarea' : 'Nueva tarea', (body, close) => {
+    body.closest('.sheet').classList.add('task-sheet');
+    const today = ymd(new Date());
     const name = h('input', { type: 'text', value: t ? t.name : '', placeholder: 'Ej. Fregar los platos', maxLength: 80, autocomplete: 'off', enterKeyHint: 'done' });
     const zona = h('select', {}, zonas.map((z) => h('option', { value: z.id }, `${z.emoji} ${z.name}`)));
     zona.value = (t && zoneOf(t.zona) ? t.zona : preZona) || zonas[0].id;
+
+    // Las tareas antiguas (sin `inicio`) se muestran como se comportaban: lunes, día 1 y 1 de enero.
+    const old = !!t && !t.inicio;
+    const ref = parseYmd(t?.inicio || today);
     let freq = t ? t.freq : (preZona === 'proyectos' ? 'unica' : 'semanal');
+    let cada = t?.cada || 1;
+    if (freq === 'quincenal') { freq = 'semanal'; cada = 2; }
+    let dias = [...(t?.dias || [old ? 0 : (ref.getDay() + 6) % 7])];
+    const mensual = { modo: 'dia', dia: old ? 1 : ref.getDate(), semana: Math.min(5, Math.ceil(ref.getDate() / 7)), dow: (ref.getDay() + 6) % 7, ...(t?.mensual || {}) };
+    let anual = t?.anual || (old ? `${ref.getFullYear()}-01-01` : ymd(ref));
+    let inicio = t?.inicio || today;
     let modo = t?.modo || 'fijo';
-    let silenciada = !!t?.silenciada;
-    const modoBox = field('¿Cuándo vuelve a tocar?',
-      chipGroup([['fijo', '📅 Siempre el mismo día'], ['desde', '⟳ Desde que la hago']], modo, (v) => { modo = v; }).el,
-      'Mismo día: se reinicia en fecha fija (diaria cada día, semanal cada lunes, quincenal los días 1 y 16, mensual el día 1, anual el 1 de enero). Desde que la hago: la cuenta empieza al marcarla; si la haces un martes, la semanal vuelve a tocar el martes siguiente.');
-    const fg = chipGroup(FREQS.map((f) => [f.id, f.label]), freq, (v) => { freq = v; modoBox.hidden = v === 'unica'; });
-    modoBox.hidden = freq === 'unica';
-    const assigned = new Set(t?.asignada || []);
-    const assignChips = h('div', { class: 'chips wrap' }, members().map((m) => {
-      const b = h('button', { type: 'button', class: 'chip' + (assigned.has(m.id) ? ' on' : ''), 'aria-pressed': String(assigned.has(m.id)) }, m.name);
-      b.addEventListener('click', () => {
-        if (assigned.has(m.id)) assigned.delete(m.id); else assigned.add(m.id);
-        b.classList.toggle('on', assigned.has(m.id)); b.setAttribute('aria-pressed', assigned.has(m.id));
-      });
-      return b;
-    }));
-    const comments = [...(t?.comments || [])];
+    let perdidos = t?.perdidos !== false;
+    const shared = (t?.asignada?.length || 0) !== 1;
+    let who = shared ? '' : t.asignada[0];
+
+    const block = (title, ...kids) => h('div', { class: 'tk-block' }, title && h('h3', {}, title), ...kids);
+    const pick = (cls, on, onclick, ...kids) => h('button', { type: 'button', class: cls + (on ? ' on' : ''), 'aria-pressed': String(on), onclick }, ...kids);
+    const dynamic = h('div', { class: 'tk-dynamic' });
+
+    const freqRow = h('div', { class: 'tk-freqs', role: 'group', 'aria-label': 'Se repite' });
+    const onceRow = h('div', {});
+    const paintFreq = () => {
+      freqRow.replaceChildren(...[['diaria', 'Diario'], ['semanal', 'Semanal'], ['mensual', 'Mensual'], ['anual', 'Anual']]
+        .map(([v, l]) => pick('tk-opt', freq === v, () => setFreq(v), l)));
+      onceRow.replaceChildren(pick('tk-opt once', freq === 'unica', () => setFreq('unica'), 'Una sola vez'));
+    };
+    const setFreq = (v) => { freq = v; cada = Math.min(cada, MAX_CADA[v] || 1); paintFreq(); paintDynamic(); };
+
+    // Incrementador «Cada N …» con puntos.
+    const stepLabel = h('b', { 'aria-live': 'polite' });
+    const dots = h('div', { class: 'tk-dots', 'aria-hidden': 'true' });
+    const minus = h('button', { type: 'button', class: 'tk-step', 'aria-label': 'Restar', onclick: () => setCada(cada - 1) }, '−');
+    const plus = h('button', { type: 'button', class: 'tk-step', 'aria-label': 'Sumar', onclick: () => setCada(cada + 1) }, '+');
+    const setCada = (n) => {
+      const max = MAX_CADA[freq] || 1;
+      cada = Math.max(1, Math.min(max, n));
+      stepLabel.textContent = everyLabel(freq, cada);
+      minus.disabled = cada === 1;
+      plus.disabled = cada === max;
+      const count = Math.min(max, 12);
+      const first = Math.max(1, Math.min(cada - 6, max - count + 1));
+      dots.replaceChildren(...Array.from({ length: count }, (_, i) => h('i', { class: first + i === cada ? 'now' : first + i < cada ? 'on' : '' })));
+    };
+    const stepper = block(null, h('div', { class: 'tag' }, 'Repetir cada'),
+      h('div', { class: 'tk-stepper' }, minus, h('div', { class: 'tk-mid' }, stepLabel, dots), plus));
+
+    const weekDays = (selected, onTap) => h('div', { class: 'tk-days' }, WEEKDAYS.map((w, i) => pick('tk-day', selected(i), () => onTap(i), w)));
+    const annualCal = monthPicker(anual, (v) => { anual = v; annualCal.el.hidden = true; paintDynamic(); });
+    let monthGridOpen = false;
+    const paintDynamic = () => {
+      const parts = [];
+      const fixed = modo === 'fijo';
+      if (freq === 'semanal' && fixed) {
+        parts.push(block(null, h('div', { class: 'tag' }, 'En días'), weekDays((i) => dias.includes(i), (i) => {
+          if (!dias.includes(i)) dias.push(i); else if (dias.length > 1) dias = dias.filter((d) => d !== i);
+          paintDynamic();
+        })));
+      }
+      if (freq === 'mensual' && fixed) {
+        const tabs = h('div', { class: 'tk-two' }, [['dia', 'El día'], ['semana', 'Día de la semana']]
+          .map(([v, l]) => pick('tk-opt', mensual.modo === v, () => { mensual.modo = v; paintDynamic(); }, l)));
+        const detail = mensual.modo === 'dia'
+          ? [h('button', { type: 'button', class: 'tk-big', 'aria-expanded': String(monthGridOpen), onclick: () => { monthGridOpen = !monthGridOpen; paintDynamic(); } }, `📅  Día ${mensual.dia} de cada mes  ›`),
+            monthGridOpen && h('div', { class: 'mp-grid' }, Array.from({ length: 31 }, (_, i) => pick('mp-day', mensual.dia === i + 1, () => { mensual.dia = i + 1; monthGridOpen = false; paintDynamic(); }, i + 1)))]
+          : [h('div', { class: 'tk-two wrap' }, ORDINALS.map(([v, l]) => pick('tk-opt', mensual.semana === v, () => { mensual.semana = v; paintDynamic(); }, l))),
+            weekDays((i) => mensual.dow === i, (i) => { mensual.dow = i; paintDynamic(); })];
+        parts.push(block(null, tabs, ...detail));
+      }
+      if (freq === 'anual' && fixed) {
+        parts.push(block(null, h('button', { type: 'button', class: 'tk-big', onclick: () => annualCal.toggle() }, `📅  ${dayMonth(anual)}  ›`),
+          annualCal.el, h('div', { class: 'tag' }, `Anual el ${dayMonth(anual)}`)));
+      }
+      if (freq !== 'unica') parts.push(stepper); // los días elegidos van encima de «Repetir cada»
+      dynamic.replaceChildren(...parts);
+      setCada(cada);
+      repeatBox.hidden = freq === 'unica';
+      lostRow.hidden = freq === 'unica' || modo === 'desde';
+    };
+
+    // A partir de
+    const startRow = h('div', { class: 'tk-start' });
+    const startCal = monthPicker(inicio, (v) => { inicio = v; startCal.el.hidden = true; paintStart(); });
+    const paintStart = () => startRow.replaceChildren(
+      pick('tk-opt', inicio === today, () => { inicio = today; startCal.el.hidden = true; paintStart(); }, 'Hoy'),
+      pick('tk-opt', inicio !== today, () => startCal.toggle(), inicio === today ? '📅  Elegir fecha' : `📅  ${dayMonth(inicio)}`));
+
+    // Quién la hace
+    const people = members().length ? members() : [{ id: myId(), name: S.name }];
+    const whoBox = h('div', { class: 'tk-list' });
+    const card = (on, onclick, ico, title, desc) => pick('tk-card', on, onclick,
+      h('span', { class: 'tk-ico', 'aria-hidden': 'true' }, ico),
+      h('span', { class: 'tk-text' }, h('b', {}, title), desc && h('small', {}, desc)),
+      h('span', { class: 'tk-check', 'aria-hidden': 'true' }, on ? '✓' : ''));
+    const paintWho = () => whoBox.replaceChildren(
+      card(!who, () => { who = ''; paintWho(); }, '👥', 'Compartida', 'Cualquiera puede completar esta tarea'),
+      ...people.map((m) => card(who === m.id, () => { who = m.id; paintWho(); }, h('span', { class: 'tk-avatar' }, (m.name || '?')[0].toUpperCase()), m.name)));
+
+    // Cómo se repite
+    const modeBox = h('div', { class: 'tk-list' });
+    const paintMode = () => modeBox.replaceChildren(
+      card(modo === 'fijo', () => { modo = 'fijo'; paintMode(); paintDynamic(); }, '🗓️', 'Días fijos', 'Vuelve los mismos días, pase lo que pase'),
+      card(modo === 'desde', () => { modo = 'desde'; paintMode(); paintDynamic(); }, '↺', 'Después de hacerla', 'La espera empieza de nuevo cada vez que alguien la hace'));
+    const repeatBox = block('Cómo se repite', modeBox);
+    const lostSwitch = toggle(perdidos, 'Mostrar días perdidos', (on) => { perdidos = on; });
+    const lostRow = h('div', { class: 'tk-lost' },
+      h('div', {}, h('b', {}, 'Mostrar días perdidos'), h('div', { class: 'tag' }, 'Un día sin hacer sigue pendiente, y te avisa, hasta que la hagas')), lostSwitch);
+
+    let comments = [...(t?.comments || [])];
     const commentList = h('div', {});
     const paintComments = () => commentList.replaceChildren(...comments.map((c) => h('div', { class: 'comment' }, h('b', {}, whoNames([c.by]) || '—'), ' ', c.text)));
     paintComments();
     const commentIn = h('input', { type: 'text', placeholder: 'Escribe un comentario…', maxLength: 300 });
-    // shortcut: dos comentarios a la vez en la misma tarea pueden pisarse; usar arrayUnion si pasa.
     const comment = () => {
       const text = commentIn.value.trim();
       if (!text) return;
-      comments.push({ by: myId(), at: Date.now(), text });
-      S.store.update('tareas', t.id, { comments, commentedAt: Date.now() });
+      const c = { by: myId(), at: Date.now(), text };
+      comments = [...(S.data.tareas.find((x) => x.id === t.id)?.comments || comments).filter((x) => x.at !== c.at), c];
+      S.store.push('tareas', t.id, 'comments', c, { commentedAt: c.at });
       commentIn.value = ''; paintComments();
     };
+
+    const read = () => ({
+      name: name.value.trim(), zona: zona.value,
+      asignada: who ? [who] : [],
+      freq, cada: freq === 'unica' ? 1 : cada, dias: [...dias].sort(), mensual: { ...mensual }, anual, inicio,
+      modo: freq === 'unica' ? 'fijo' : modo, perdidos,
+    });
+    const SCHEDULE = ['freq', 'cada', 'dias', 'mensual', 'anual', 'inicio', 'modo', 'perdidos'];
+    let before;
     const save = () => {
-      const n = name.value.trim();
-      if (!n) { bad(name); return; }
-      const data = { name: n, zona: zona.value, freq, modo: freq === 'unica' ? 'fijo' : modo, silenciada, asignada: [...assigned] };
-      if (data.asignada.some((id) => !(t?.asignada || []).includes(id))) Object.assign(data, { assignedAt: Date.now(), assignedBy: myId() });
-      if (t) S.store.update('tareas', t.id, data);
-      else S.store.add('tareas', { ...data, doneKey: null, doneDay: null, doneBy: null, doneAt: null });
+      const full = read();
+      if (!full.name) { bad(name); return; }
+      let data = full;
+      if (t) {
+        data = changes(full, before);
+        // Si cambia algo del horario se guarda entero, para que la tarea antigua pase al formato nuevo.
+        if (SCHEDULE.some((k) => k in data)) SCHEDULE.forEach((k) => { data[k] = full[k]; });
+      }
+      if (data.asignada?.some((id) => !(t?.asignada || []).includes(id))) Object.assign(data, { assignedAt: Date.now(), assignedBy: myId() });
+      if (t) { if (Object.keys(data).length) S.store.update('tareas', t.id, data); }
+      else S.store.add('tareas', { ...data, silenciada: false, doneKey: null, doneDay: null, doneBy: null, doneAt: null });
       close();
     };
     name.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+
+    paintFreq(); paintStart(); paintWho(); paintMode(); paintDynamic();
+    before = read();
     body.append(
       field('¿Qué hay que hacer?', name),
       field('Zona de la casa', zona),
-      field('Asignada a', assignChips, 'Opcional. Sin nadie asignado, es de los dos.'),
-      field('¿Cada cuánto?', fg.el, '«Puntual» es para cosas que se hacen una vez (poner estantería, cortinas…).'),
-      modoBox,
-      field('Aviso diario en el móvil', chipGroup([['no', '🔔 Avisarme'], ['si', '🔕 Silenciar']], silenciada ? 'si' : 'no', (v) => { silenciada = v === 'si'; }).el,
-        'Si la tarea está sin hacer, recibirás un aviso al día (se activa en Ajustes).'),
-      h('button', { class: 'btn primary', onclick: save }, 'Guardar'),
+      block('Se repite', freqRow, onceRow),
+      dynamic,
+      block('A partir de', startRow, startCal.el),
+      block('Asignado a', whoBox),
+      repeatBox,
+      lostRow,
       t && h('div', { class: 'field' }, h('label', {}, 'Comentarios'), commentList,
         h('div', { class: 'row-inline' }, commentIn, h('button', { type: 'button', class: 'btn small ghost', style: 'width:auto', onclick: comment }, 'Enviar'))),
-      t && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar esta tarea?')) { S.store.del('tareas', t.id); close(); } } }, 'Borrar tarea'));
+      t && h('button', { class: 'btn danger', onclick: () => { if (confirm('¿Borrar esta tarea?')) { S.store.del('tareas', t.id); close(); } } }, 'Borrar tarea'),
+      h('div', { class: 'save-bar' }, h('button', { class: 'btn primary', onclick: save }, t ? '✓  Guardar horario' : '✓  Añadir horario')));
     if (!t) setTimeout(() => name.focus(), 60);
-  });
+  }, undefined, { swipeDown: true });
 }
 
 /* Gestor genérico de zonas / secciones */
@@ -654,12 +812,15 @@ function shopSheet(c) {
     let urg = urgOf(c);
     const lg = chipGroup([['comida', '🥕 Comida'], ['hogar', '🔧 Hogar']], lista, (v) => { lista = v; });
     const ug = chipGroup(URG.map((u) => [u.v, u.label, bubble(u.v)]), urg, (v) => { urg = v; });
+    const read = () => ({ name: name.value.trim(), lista, urg });
+    const before = read();
     body.append(
       field('Artículo', name), field('Lista', lg.el), field('Urgencia', ug.el),
       h('button', { class: 'btn primary', onclick: () => {
         const n = name.value.trim();
         if (!n) { bad(name); return; }
-        S.store.update('compras', c.id, { name: n, lista, urg, ...(c.src && n !== c.name ? { orig: c.orig || c.name } : {}) });
+        const diff = changes(read(), before);
+        if (Object.keys(diff).length) S.store.update('compras', c.id, { ...diff, ...(c.src && diff.name ? { orig: c.orig || c.name } : {}) });
         close();
       } }, 'Guardar'),
       h('button', { class: 'btn danger', onclick: () => { S.store.del('compras', c.id); close(); } }, 'Quitar de la lista'));
@@ -908,6 +1069,8 @@ function recetaForm(r) {
       catch { toast('No se pudo leer la imagen'); }
       saveBtn.disabled = false;
     });
+    const read = () => ({ nombre: name.value.trim(), tipo, ingredientes: lines(ing.value), pasos: lines(steps.value), notas: notas.value.trim(), link: link.value.trim(), foto });
+    const before = read();
     body.append(
       field('Nombre', name), field('Tipo', tg.el),
       field('Ingredientes', ing, 'Un ingrediente por línea.'),
@@ -917,8 +1080,8 @@ function recetaForm(r) {
       h('button', { class: 'btn primary', onclick: () => {
         const n = name.value.trim();
         if (!n) { bad(name); return; }
-        const data = { nombre: n, tipo, ingredientes: lines(ing.value), pasos: lines(steps.value), notas: notas.value.trim(), link: link.value.trim(), foto };
-        if (r) S.store.update('recetas', r.id, data); else S.store.add('recetas', data);
+        const data = read();
+        if (r) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('recetas', r.id, diff); } else S.store.add('recetas', data);
         close();
         toast('Receta guardada');
       } }, 'Guardar receta'),
@@ -973,7 +1136,7 @@ function viewEstante(root) {
       h('div', {},
         h('div', { class: 'hero-kicker' }, 'En casa ahora'),
         h('div', { class: 'hero-big' }, `${all.length} producto${all.length === 1 ? '' : 's'}`),
-        h('div', { class: 'hero-kicker', style: 'margin-top:2px' }, `${sum(all.map((x) => x.cantidad || 1))} unidades · ${soon.length ? `⚠️ ${soon.length} caduca(n) pronto o ya caducado(s)` : 'todo en fecha ✓'}`)),
+        h('div', { class: 'hero-kicker', style: 'margin-top:2px' }, `${sum(all.map((x) => x.cantidad ?? 1))} unidades · ${soon.length ? `⚠️ ${soon.length} caduca(n) pronto o ya caducado(s)` : 'todo en fecha ✓'}`)),
       h('div', { class: 'hero-pct' }, '🧊'))));
 
   if (!all.length) {
@@ -1014,10 +1177,10 @@ function estRow(it) {
       (it.caduca || it.codigo) && h('div', { class: 'row-meta' }, it.caduca && expiryBadge(it.caduca), it.codigo && h('span', {}, `▮▯ ${it.codigo}`))),
     h('div', { class: 'stepper' },
       h('button', { 'aria-label': `Quitar uno de ${it.nombre}`, onclick: () => {
-        if ((it.cantidad || 1) <= 1) finishedSheet(it);
+        if ((it.cantidad ?? 1) <= 1) finishedSheet(it);
         else S.store.inc('estante', it.id, 'cantidad', -1);
       } }, '−'),
-      h('b', {}, it.cantidad || 1),
+      h('b', {}, it.cantidad ?? 1),
       h('button', { 'aria-label': `Añadir uno de ${it.nombre}`, onclick: () => S.store.inc('estante', it.id, 'cantidad', 1) }, '+')));
 }
 
@@ -1051,20 +1214,20 @@ function itemSheet(it, preset = {}, onDone) {
     sec.value = secs.some((s) => s.id === init.seccion) ? init.seccion : secs[0].id;
     const exp = h('input', { type: 'date', value: init.caduca });
     const code = h('input', { type: 'text', inputMode: 'numeric', value: init.codigo, placeholder: 'Opcional', maxLength: 30 });
+    const read = () => ({ nombre: name.value.trim(), cantidad: Math.max(it?.cantidad === 0 ? 0 : 1, Math.round(Number(qty.value) || 0)), seccion: sec.value, caduca: exp.value || null, codigo: code.value.replace(/[^A-Za-z0-9_-]/g, '') || null });
+    const before = read();
     const save = () => {
-      const n = name.value.trim();
+      const data = read();
+      const { nombre: n, cantidad: q, codigo } = data;
       if (!n) { bad(name); return; }
-      const q = Math.max(1, Math.round(Number(qty.value) || 1));
-      const codigo = code.value.replace(/[^A-Za-z0-9_-]/g, '') || null;
-      const data = { nombre: n, cantidad: q, seccion: sec.value, caduca: exp.value || null, codigo };
       S.ui.lastSec = data.seccion;
-      if (it) S.store.update('estante', it.id, data);
+      if (it) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('estante', it.id, diff); }
       else {
         const dup = codigo && S.data.estante.find((x) => x.codigo === codigo && x.seccion === data.seccion);
         if (dup) {
           S.store.update('estante', dup.id, { nombre: n, caduca: [data.caduca, dup.caduca].filter(Boolean).sort()[0] || null });
           S.store.inc('estante', dup.id, 'cantidad', q);
-          toast(`${n}: ahora ${(dup.cantidad || 1) + q}`);
+          toast(`${n}: ahora ${(dup.cantidad ?? 1) + q}`);
         } else S.store.add('estante', { ...data, addedAt: Date.now() });
       }
       if (codigo) S.store.set('productos', codigo, { nombre: n });
@@ -1279,6 +1442,13 @@ function gastoSheet(g, tipoPreset) {
     const paint = () => { fixedBox.hidden = tipo !== 'fijo'; occBox.hidden = tipo !== 'ocasional'; };
     const tg = chipGroup([['ocasional', '🧾 Ocasional'], ['fijo', '🔁 Fijo / suscripción']], tipo, (v) => { tipo = v; paint(); });
     paint();
+    const read = () => {
+      const base = { tipo, concepto: concepto.value.trim(), importe: parseNum(importe.value) };
+      return tipo === 'fijo'
+        ? { ...base, periodo, desde: desde.value || ymd(new Date()), fecha: null, pagadoPor: null }
+        : { ...base, periodo: null, desde: null, fecha: fecha.value || ymd(new Date()), pagadoPor: quien.value.trim() || S.name };
+    };
+    const before = read();
     body.append(
       !g && field('Tipo de gasto', tg.el),
       field('Concepto', concepto),
@@ -1289,15 +1459,13 @@ function gastoSheet(g, tipoPreset) {
         const v = parseNum(importe.value);
         if (!n) { bad(concepto); return; }
         if (!Number.isFinite(v) || v <= 0) { bad(importe); return; }
-        const data = tipo === 'fijo'
-          ? { tipo, concepto: n, importe: v, periodo, desde: desde.value || ymd(new Date()), fecha: null, pagadoPor: null }
-          : { tipo, concepto: n, importe: v, periodo: null, desde: null, fecha: fecha.value || ymd(new Date()), pagadoPor: quien.value.trim() || S.name };
+        const data = read();
         const now = monthKey(new Date());
         if (g && tipo === 'fijo' && (v !== Number(g.importe) || periodo !== g.periodo) && !g.hasta && startOf(g).slice(0, 7) < now &&
           confirm('¿El cambio vale desde este mes?\nAceptar: los meses anteriores conservan el importe antiguo.\nCancelar: corregir también los anteriores.')) {
           S.store.update('gastos', g.id, { hasta: shiftMonth(now, -1) });
           S.store.add('gastos', { ...data, desde: ymd(new Date()) });
-        } else if (g) S.store.update('gastos', g.id, data);
+        } else if (g) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('gastos', g.id, diff); }
         else S.store.add('gastos', data);
         if (tipo === 'ocasional') S.ui.month = data.fecha.slice(0, 7);
         close();
@@ -1322,7 +1490,7 @@ const greeting = () => { const hr = new Date().getHours(); return hr < 6 ? 'Buen
 
 function homeStats() {
   const tareas = S.data.tareas;
-  const pendT = tareas.filter((t) => !isDoneNow(t)).length;
+  const pendT = tareas.filter(isPendingNow).length;
   const hoy = ymd(new Date());
   const comidas = S.data.menu.filter((m) => m.nombre && String(m.fecha || m.id).slice(0, 10) >= hoy).length;
   const pendC = S.data.compras.filter((c) => !c.done);
@@ -1348,9 +1516,10 @@ function tile({ id, cls, ic, label, num, unit, sub, money, add, addLabel }) {
 function viewInicio(root) {
   const st = homeStats();
   root.append(h('div', { class: 'greet' }, `${greeting()}${S.name ? ', ' + S.name : ''}.`));
+  root.append(h('button', { class: 'btn ghost notes-btn', onclick: notesSheet }, `📝 Notas del hogar (${S.data.notas.length})`));
   root.append(h('div', { class: 'tiles' },
     tile({ id: 'tareas', cls: 't-green', ic: 'tareas', label: 'Tareas', num: st.pendT, unit: plural(st.pendT, 'pendiente', 'pendientes'),
-      sub: !st.tareas.length ? 'Sin tareas todavía' : st.pendT === 0 ? '¡Todo hecho! 🎉' : `${st.tareas.length - st.pendT} de ${st.tareas.length} hechas`,
+      sub: !st.tareas.length ? 'Sin tareas todavía' : st.pendT === 0 ? '¡Todo hecho! 🎉' : `${st.tareas.filter(isDoneNow).length} hechas`,
       add: () => taskSheet(null), addLabel: 'Añadir tarea' }),
     tile({ id: 'compras', cls: 't-orange', ic: 'compras', label: 'Lista de compra', num: st.listas, unit: plural(st.listas, 'lista activa', 'listas activas'),
       sub: st.pendC ? `${st.pendC} ${plural(st.pendC, 'artículo', 'artículos')} por comprar` : 'Nada pendiente',
@@ -1361,17 +1530,20 @@ function viewInicio(root) {
       sub: S.data.recetas.length ? 'guardadas' : 'Guarda la primera',
       add: () => recetaForm(null), addLabel: 'Nueva receta' }),
     tile({ id: 'estante', cls: 't-amber', ic: 'estante', label: 'Estante', num: st.est.length, unit: plural(st.est.length, 'producto', 'productos'),
-      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? (() => { const u = sum(st.est.map((x) => x.cantidad || 1)); return `${u} ${plural(u, 'unidad', 'unidades')}`; })() : 'Está vacío'),
+      sub: st.soon ? `⚠️ ${st.soon} ${plural(st.soon, 'caduca', 'caducan')} pronto` : (st.est.length ? (() => { const u = sum(st.est.map((x) => x.cantidad ?? 1)); return `${u} ${plural(u, 'unidad', 'unidades')}`; })() : 'Está vacío'),
       add: () => itemSheet(null, {}), addLabel: 'Añadir producto' }),
     tile({ id: 'gastos', cls: 't-red', ic: 'gastos', label: 'Gastos', num: eurTile(gastosAcumulado()), unit: 'en total', money: true,
       sub: `Este mes: ${eur(gastosMes(monthKey(new Date())))}`,
       add: () => gastoSheet(null), addLabel: 'Añadir gasto' })));
-  root.append(h('button', { class: 'btn ghost', onclick: notesSheet }, `📝 Notas del hogar (${S.data.notas.length})`));
 }
 
 /* ============================ CALENDARIO ============================ */
 function tasksDueOn(d) {
   return S.data.tareas.filter((t) => {
+    if (scheduled(t)) {
+      if (t.freq === 'diaria' && (t.cada || 1) === 1) return false;
+      return t.modo === 'desde' ? ymd(dueAfter(t)) === ymd(d) : occursOn(t, d);
+    }
     if (t.freq === 'unica' || t.freq === 'diaria') return false;
     if (t.modo === 'desde') {
       if (!t.doneDay) return false;
@@ -1501,7 +1673,7 @@ function viewCalendario(root) {
   const order = Object.keys(SLOTS);
   const meals = S.data.menu.filter((x) => x.nombre && String(x.id).startsWith(sel + '_'))
     .sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot));
-  const due = isToday ? S.data.tareas.filter((t) => !isDoneNow(t)) : tasksDueOn(d);
+  const due = isToday ? S.data.tareas.filter(isPendingNow) : tasksDueOn(d);
   const gastos = S.data.gastos.filter((g) => g.tipo === 'ocasional' && g.fecha === sel);
 
   const head = (emoji, title, extra) => h('div', { class: 'group-head' },
@@ -1526,7 +1698,7 @@ function viewCalendario(root) {
     root.append(h('section', { class: 'card' }, head('✅', isToday ? 'Tareas pendientes hoy' : 'Tareas que vuelven a tocar', due.length),
       due.map((t) => { const z = zoneOf(t.zona); return h('div', { class: 'row', onclick: () => go('tareas') },
         h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, t.name),
-          h('div', { class: 'row-meta' }, z && h('span', {}, `${z.emoji} ${z.name}`), h('span', {}, FREQ_LABEL[t.freq])))); })));
+          h('div', { class: 'row-meta' }, z && h('span', {}, `${z.emoji} ${z.name}`), h('span', {}, scheduled(t) ? scheduleLabel(t) : FREQ_LABEL[t.freq])))); })));
   }
   if (gastos.length) {
     root.append(h('section', { class: 'card' }, head('🧾', 'Gastos del día', eur(sum(gastos.map((g) => Number(g.importe) || 0)))),
@@ -1666,15 +1838,16 @@ function eventSheet(ev) {
     const tzChip = reveal(tz, `🌍 ${tzName(tz.value)}`, false);
     tz.addEventListener('change', () => { tzChip.textContent = `🌍 ${tzName(tz.value)}`; });
 
+    const read = () => ({ title: title.value.trim(), start: start.get(), end: end.get(), allDay: allDay.checked, from: allDay.checked ? null : from.value, to: allDay.checked ? null : to.value, who: [...who], color, desc: desc.value.trim(), tz: tz.value });
+    const before = read();
     const save = () => {
-      const n = title.value.trim();
-      if (!n) { bad(title); return; }
-      const data = { title: n, start: start.get(), end: end.get(), allDay: allDay.checked, from: allDay.checked ? null : from.value, to: allDay.checked ? null : to.value, who: [...who], color, desc: desc.value.trim(), tz: tz.value };
+      const data = read();
+      if (!data.title) { bad(title); return; }
       if (!data.allDay && (!data.from || !data.to)) { toast('Indica la hora de inicio y de fin'); return; }
       if (data.end + (data.to || '') < data.start + (data.from || '')) { toast('El fin no puede ser anterior al inicio'); return; }
       if (!data.who.length) { toast('Asigna el evento a alguien'); return; }
       if (!ev || data.who.some((id) => !ev.who.includes(id))) Object.assign(data, { assignedAt: Date.now(), assignedBy: myId() });
-      if (ev) S.store.update('eventos', ev.id, data); else S.store.add('eventos', data);
+      if (ev) { const diff = changes(data, before); if (Object.keys(diff).length) S.store.update('eventos', ev.id, diff); } else S.store.add('eventos', data);
       S.ui.calDay = data.start;
       close();
       refresh();
@@ -1702,20 +1875,35 @@ async function deviceId(endpoint) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
   return Array.from(new Uint8Array(buf)).slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+/* Lee del servidor el registro de este móvil (null si no hay respuesta en 8 s). */
+function deviceDoc(id) {
+  return new Promise((resolve) => {
+    let stop;
+    const end = (v) => { clearTimeout(timer); setTimeout(() => stop?.(), 0); resolve(v); };
+    const timer = setTimeout(() => end(null), 8000);
+    stop = S.store.sub('dispositivos', (rows, meta) => { if (!meta?.fromCache) end(rows.find((r) => r.id === id) || null); });
+  });
+}
 /* Al abrir: rehace la suscripción si caducó o cambió la clave. */
 async function pushRefresh() {
   const old = LS.get('hogar_devid');
   if (!pushReady || LS.get('hogar_push') !== '1' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') { LS.del('hogar_push'); return; }
+  if (Notification.permission !== 'granted') { LS.del('hogar_push'); toast('Los avisos se han desactivado: revisa el permiso de notificaciones'); return; }
   try {
     const reg = await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
     const key = sub?.options?.applicationServerKey;
     if (key && String(new Uint8Array(key)) !== String(urlB64(vapidPublicKey))) { await sub.unsubscribe(); sub = null; }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
-    const id = await deviceId(sub.endpoint);
+    let id = await deviceId(sub.endpoint);
+    if ((await deviceDoc(id))?.caducada) { // el servicio de avisos la dio por muerta: pedir otra
+      S.store.del('dispositivos', id);
+      await sub.unsubscribe();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
+      id = await deviceId(sub.endpoint);
+    }
     if (old && old !== id) S.store.del('dispositivos', old);
-    S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, tz: localTz() });
+    S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, caducada: false, tz: localTz() });
     LS.set('hogar_devid', id);
   } catch (e) { console.error(e); LS.del('hogar_push'); toast('Vuelve a activar los avisos en Ajustes'); }
 }
@@ -1729,8 +1917,13 @@ async function pushOn() {
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(vapidPublicKey) });
   const id = await deviceId(sub.endpoint);
-  S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, tz: localTz(), desdeAt: Date.now() });
+  const saved = await Promise.race([
+    S.store.set('dispositivos', id, { sub: sub.toJSON(), nombre: S.name, miembro: myId(), activo: true, caducada: false, tz: localTz(), desdeAt: Date.now() }),
+    new Promise((r) => setTimeout(() => r('pendiente'), 8000)),
+  ]);
+  if (saved === false) throw new Error('guardar');
   LS.set('hogar_push', '1'); LS.set('hogar_devid', id);
+  return saved;
 }
 async function pushOff() {
   const id = LS.get('hogar_devid');
@@ -1808,11 +2001,12 @@ const TIPOS_AVISO = [
 
 async function setPush(on) {
   try {
-    if (on) { await pushOn(); toast('🔔 Avisos activados en este móvil'); }
+    if (on) { toast((await pushOn()) === 'pendiente' ? 'Sin confirmar: los avisos se activarán al recuperar la conexión' : '🔔 Avisos activados en este móvil'); }
     else { await pushOff(); toast('Avisos desactivados en este móvil'); }
     return true;
   } catch (e) {
-    toast(e && e.message === 'permiso' ? 'Permiso denegado: actívalo en los ajustes del navegador' : 'No se pudieron cambiar los avisos');
+    toast(e && e.message === 'permiso' ? 'Permiso denegado: actívalo en los ajustes del navegador'
+      : e && e.message === 'guardar' ? 'No se han activado: no se pudo guardar este móvil en la nube' : 'No se pudieron cambiar los avisos');
     return false;
   }
 }
@@ -1912,24 +2106,27 @@ function settingsSheet() {
       if (n) { S.name = n; LS.set('hogar_name', n); saveMember(); toast('Nombre guardado'); }
     });
     const cloud = S.store && S.store.mode === 'nube';
+    const section = (title) => h('h3', { class: 'set-head' }, title);
     body.append(
+      section('Tu cuenta'),
       field('Tu nombre (aparece en lo que marcas)', name),
       h('div', {},
         h('div', { class: 'kv' }, h('span', {}, 'Sincronización'), h('b', {}, cloud ? '☁️ En la nube' : '📱 Solo este móvil')),
         S.user && h('div', { class: 'kv' }, h('span', {}, 'Cuenta de Google'), h('b', { style: 'word-break:break-all;text-align:right' }, S.user.email)),
         h('div', { class: 'kv' }, h('span', {}, 'Código del hogar'), h('code', {}, S.code))),
       h('button', { class: 'btn primary', onclick: shareInvite }, '💌 Invitar a mi pareja (enviar enlace)'),
-      h('hr', { class: 'sep' }),
+      section('Avisos'),
       h('button', { class: 'btn ghost', onclick: notifSheet }, '🔔 Notificaciones'),
-      h('hr', { class: 'sep' }),
+      section('Casa'),
+      h('button', { class: 'btn ghost', onclick: () => { close(); zonesSheet(); } }, '🏠 Zonas de la casa (tareas)'),
+      h('button', { class: 'btn ghost', onclick: () => { close(); sectionsSheet(); } }, '🧊 Zonas del estante'),
+      section('Datos'),
       h('button', { class: 'btn ghost', onclick: () => {
         const { dispositivos, ...data } = S.data;
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         h('a', { href: url, download: `hogar-copia-${ymd(new Date())}.json` }).click();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
       } }, '💾 Descargar copia de seguridad'),
-      h('button', { class: 'btn ghost', onclick: () => { close(); zonesSheet(); } }, '🏠 Zonas de la casa (tareas)'),
-      h('button', { class: 'btn ghost', onclick: () => { close(); sectionsSheet(); } }, '🧊 Zonas del estante'),
       h('div', { class: 'tag' },
         'Instalar en el móvil: en iPhone (Safari) pulsa Compartir → «Añadir a pantalla de inicio». En Android (Chrome) menú ⋮ → «Instalar aplicación».'),
       S.user && h('button', { class: 'btn ghost', onclick: async () => {
@@ -1946,10 +2143,13 @@ function settingsSheet() {
 
 /* ============================ ESTADO DE CONEXIÓN ============================ */
 function onStatus(s) {
-  if (s.col) ST.cols[s.col] = s;
+  if (s.col && s.state === 'ok') ST.cols[s.col] = s;
   if (s.write) ST.writeError = s.msg;
-  else if (s.state === 'error') ST.error = s.msg || 'error';
-  else if (s.state === 'ok') ST.error = null;
+  else { // cada colección recuerda su error: que otra responda bien no lo borra
+    if (s.state === 'error') ST.errors[s.col || '_'] = s.msg || 'error';
+    else if (s.state === 'ok') { delete ST.errors[s.col]; delete ST.errors._; }
+    ST.error = Object.values(ST.errors)[0] || null;
+  }
   paintStatus();
 }
 
